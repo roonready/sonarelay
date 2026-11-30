@@ -20,6 +20,5 @@ export function configureProfile(app: ProfileApp, mkdir = (directory: string) =>
   }
   return {
     ownsInstance: app.requestSingleInstanceLock(),
-    credentialsFallback: !custom && !app.isPackaged ? installedProfile : undefined,
   };
 }

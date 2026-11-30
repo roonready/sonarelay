@@ -46,7 +46,7 @@ test('locale catalogs have matching parameters and every message compiles in bot
 test('active backend errors and status messages react to locale changes, including nested IPC errors',async()=>{
  selectLanguage('ru'); let rendered=''; const stop=watchEffect(()=>{rendered=localizeMessage('monitor.noPcm');});
  assert.equal(rendered,ru['monitor.noPcm']); selectLanguage('en'); await nextTick(); assert.equal(rendered,en['monitor.noPcm']); stop();
- assert.equal(localizeError(new Error("Error invoking remote method 'lastfm:confirm': Error: "+message('runtime114'))),en.runtime114);
+ assert.equal(localizeError(new Error("Error invoking remote method 'live:stop': Error: "+message('runtime092'))),en.runtime092);
  assert.equal(localizeMessage('PLAYING'),'Playing');assert.equal(localizeError('connect ECONNREFUSED 192.168.1.20'),en['errors.network']);
  assert.equal(localizeError('NotAllowedError: Permission denied'),en['errors.permission']);
  assert.equal(localizeError('unrecognized library error'),en['errors.unknown']);
@@ -66,7 +66,7 @@ test('real interface renders both languages, preserves protocol names and expose
   assert.ok(html.includes(locale==='en'?'Settings':'Настройки'));
   assert.ok(html.includes(locale==='en'?'This computer (Windows)':'Этот компьютер (Windows)'));
   assert.ok(html.includes('id="language"'));assert.ok(html.includes('value="en"'));assert.ok(html.includes('value="ru"'));
-  for(const name of ['SonaRelay','DLNA','BluOS','Google Cast','AirPlay 2','Squeezelite','Last.fm'])assert.ok(html.includes(name),name);
+  for(const name of ['SonaRelay','DLNA','BluOS','Google Cast','AirPlay 2','Squeezelite'])assert.ok(html.includes(name),name);
   assert.ok(!html.includes('devices.local'));assert.ok(!html.includes('playback.onLocal'));
  }
 });

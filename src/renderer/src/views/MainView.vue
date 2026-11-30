@@ -3,14 +3,13 @@ import { useI18n } from 'vue-i18n';
 import { localizeError } from '../i18n';
 const { t } = useI18n();
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue';
-import type { LastfmState, MusicMetadataSnapshot } from '../../../shared/types';
+import type { MusicMetadataSnapshot } from '../../../shared/types';
 import { ipc } from '../services/ipc';
 import { useDevices } from '../stores/devices';
 import DeviceList from '../components/DeviceList.vue';
 import DeviceControls from '../components/DeviceControls.vue';
-import LastfmSettings from '../components/LastfmSettings.vue';
+import AppSettings from '../components/AppSettings.vue';
 import AppUpdates from '../components/AppUpdates.vue';
-import ProxySettings from '../components/ProxySettings.vue';
 const store = useDevices();
 const media = shallowRef<MusicMetadataSnapshot>();
 const trackDuration = computed(() => {
@@ -22,25 +21,10 @@ const trackDuration = computed(() => {
   if (minutes < 60) return `${minutes}:${remainder}`;
   return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}:${remainder}`;
 });
-const lastfm = shallowRef<LastfmState>();
-const profileError = shallowRef(false);
-const profileUrl = computed(() => lastfm.value?.connected && lastfm.value.username
-  ? 'https://www.last.fm/user/' + encodeURIComponent(lastfm.value.username)
-  : '');
 let stopMetadata: (() => void) | undefined;
-let stopLastfm: (() => void) | undefined;
 let cleanup: (() => void) | undefined;
 let disposed = false;
 onMounted(async () => {
-  let receivedLastfmState = false;
-  stopLastfm = ipc.onLastfmState(state => {
-    receivedLastfmState = true;
-    lastfm.value = state;
-    if (!state.connected) profileError.value = false;
-  });
-  void ipc.lastfmState().then(state => {
-    if (!disposed && !receivedLastfmState) lastfm.value = state;
-  }).catch(() => {});
   stopMetadata = ipc.onMetadata(snapshot => { media.value = snapshot; });
   void ipc.getMetadata().then(snapshot => {
     if (!disposed && (!media.value || snapshot.updatedAt >= media.value.updatedAt)) media.value = snapshot;
@@ -48,12 +32,7 @@ onMounted(async () => {
   try { const stop = await store.init(); if (disposed) stop(); else cleanup = stop; }
   catch (error) { store.state.error = String(error); }
 });
-onUnmounted(() => { disposed = true; stopMetadata?.(); stopLastfm?.(); cleanup?.(); });
-async function openLastfmProfile() {
-  profileError.value = false;
-  try { await ipc.lastfmOpenProfile(); }
-  catch { profileError.value = true; }
-}
+onUnmounted(() => { disposed = true; stopMetadata?.(); cleanup?.(); });
 </script>
 <template>
   <aside class="panel">
@@ -68,16 +47,11 @@ async function openLastfmProfile() {
         <p v-if="media?.playback?.playbackType">{{ t('monitor.playbackType', { type: media.playback.playbackType }) }}</p>
       </div>
     </section>
-    <a v-if="profileUrl" class="lastfm-profile" :href="profileUrl" @click.prevent="openLastfmProfile">
-      {{ t('lastfm.profile', { username: lastfm?.username }) }}
-    </a>
-    <p v-if="profileUrl && profileError" class="error" role="alert">{{ t('lastfm.profileError') }}</p>
     <p v-if="media?.error" class="error" role="status">{{ t(media.error) }}</p>
     <p class="error" v-if="store.state.error" role="alert">{{ localizeError(store.state.error) }}</p>
     <DeviceList />
     <DeviceControls :source-id="media?.playback?.sourceId" :playing="media?.playback?.playing ?? false" />
-    <LastfmSettings />
+    <AppSettings />
     <AppUpdates />
-    <ProxySettings />
   </aside>
 </template>

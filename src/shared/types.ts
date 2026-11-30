@@ -12,12 +12,8 @@ export interface DiscoveryState {
   scanning: boolean; error: string; lastScan: number | null;
 }
 export interface WindowsVolumeState {volume:number;muted:boolean}
-export interface ProxySettings { server: string; username: string; hasPassword: boolean; loadError: boolean }
-export interface ProxySettingsInput { server: string; username: string; password: string }
 
 export interface BridgeApi {
- getProxySettings(): Promise<ProxySettings>;
- saveProxySettings(input: string): Promise<ProxySettings>;
   windowsVolume(value?:number):Promise<WindowsVolumeState>;
   receiverVolume(deviceId:string,value?:number):Promise<{deviceId:string;volume:number}>;
   getUpdateState(): Promise<AppUpdateState>;
@@ -28,13 +24,6 @@ export interface BridgeApi {
   scrobblerState(): Promise<ScrobblerState>;
   saveScrobbler(settings: ScrobblerSettings): Promise<ScrobblerState>;
   onScrobblerState(callback: (state: ScrobblerState) => void): () => void;
-  lastfmState():Promise<LastfmState>;
-  lastfmOpenProfile():Promise<void>;
-  lastfmConnect():Promise<LastfmState>;
-  lastfmConfirm():Promise<LastfmState>;
-  lastfmDisconnect():Promise<LastfmState>;
-  lastfmSettings(settings:LastfmPreferences):Promise<LastfmState>;
-  onLastfmState(callback:(state:LastfmState)=>void):()=>void;
   getMetadata():Promise<MusicMetadataSnapshot>;
   onMetadata(callback:(snapshot:MusicMetadataSnapshot)=>void):()=>void;
   liveBegin(deviceId:string):Promise<LiveState>;
@@ -67,8 +56,19 @@ export interface MusicPlaybackSnapshot {
  title:string;artist:string;album:string;trackId:string;
  albumArtist?:string;trackNumber?:number;albumTrackCount?:number;playbackType?:string;
  duration:number|null;position:number|null;playing:boolean;rate:number;
+ gsmtc?: {
+   SourceAppUserModelId: string;
+   MediaProperties: Record<string, unknown>;
+   PlaybackInfo: Record<string, unknown>;
+   TimelineProperties: Record<string, unknown> | null;
+ };
 }
-export interface ScrobblerSettings { url: string; enabled: boolean; token?: string; transferQueue?: boolean }
+export interface ScrobblerSettings {
+  url: string;
+  enabled: boolean;
+  credentials?: { username: string; password: string };
+  transferQueue?: boolean;
+}
 export interface ScrobblerState {
   url: string;
   enabled: boolean;
@@ -77,9 +77,4 @@ export interface ScrobblerState {
   rejected: number;
   lastSent: number | null;
   error: '' | 'storage' | 'auth' | 'endpoint' | 'retry' | 'artwork';
-}
-export interface LastfmPreferences {scrobbling:boolean;nowPlaying:boolean}
-export interface LastfmState extends LastfmPreferences {
- activity?:{kind:'nowPlaying'|'scrobble';artist:string;title:string;at:number};
- configured:boolean;connected:boolean;username:string;pendingAuthorization:boolean;busy:boolean;error:string;
 }

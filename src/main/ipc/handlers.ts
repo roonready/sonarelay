@@ -6,6 +6,7 @@ import { LiveSession } from '../audio/live-session';
 import type { Discovery } from '../discovery/ssdp';
 import { receiverVolume } from '../receivers/volume';
 import { WindowsVolume } from '../runtime/windows-volume';
+import { playbackError, playbackLog } from '../runtime/playback-log';
 export function registerHandlers(window: BrowserWindow, discovery: Discovery, sources: {
   capture(): Promise<{ source: AudioSource; title: string }>;
   sampleRate: number;
@@ -55,10 +56,14 @@ export function registerHandlers(window: BrowserWindow, discovery: Discovery, so
   });
   handle('live:connect',async(_event,id:unknown)=>{
     if(typeof id!=='string')throw new Error('Forbidden');
-    return live.connect(id);
+    try { return await live.connect(id); }
+    catch(error){playbackLog('relay.connectError',{sessionId:live.state.sessionId,error:playbackError(error)});throw error;}
   });
   handle('live:stop',async(_event,id:unknown)=>{
-    if(id===live.state.sessionId)await live.stop();
+    if(id===live.state.sessionId){
+      playbackLog('relay.stopRequested',{sessionId:live.state.sessionId});
+      await live.stop();
+    }
   });
   let powerBlocker:number|undefined;
   const releasePowerBlocker=()=>{
@@ -70,7 +75,10 @@ export function registerHandlers(window: BrowserWindow, discovery: Discovery, so
     if(!disposed&&!contents.isDestroyed())contents.send('live:state',live.state);
   };
   live.on('state',sendLive);
-  const rendererGone=()=>{void live.stop().catch(console.error);};
+  const rendererGone=()=>{
+    if(live.state.active)playbackLog('relay.rendererReset',{sessionId:live.state.sessionId});
+    void live.stop().catch(console.error);
+  };
   contents.on('render-process-gone',rendererGone);
   contents.on('did-start-loading',rendererGone);
   handle('discovery:state', () => discovery.state);

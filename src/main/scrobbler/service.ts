@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { isIPv4 } from 'node:net';
 import { performance } from 'node:perf_hooks';
@@ -6,29 +6,21 @@ import type { MusicMetadataSnapshot, ScrobblerSettings, ScrobblerState } from '.
 import { ListeningTracker } from '../runtime/listening';
 import { ArtworkConfirmation, artworkBytes, inspectArtwork } from './image';
 import type { NowPlayingReporter } from './now-playing';
+import { playbackPath, windowsMetadata, type AnnouncedPlayback, type Artwork, type ClientInfo, type PlaybackMetadata } from './playback';
 
 const defaultUrl = 'http://127.0.0.1:3000';
 type DeliveryError = ScrobblerState['error'];
-interface Scrobble {
-  eventId: string;
-  startedAt: string;
-  durationSeconds?: number;
-  Title: string;
-  Artist: string;
-  AlbumTitle?: string;
-  AlbumArtist?: string;
-  TrackNumber?: number;
-  AlbumTrackCount?: number;
-}
-type Observation = Pick<Awaited<ReturnType<typeof inspectArtwork>>, 'pHash' | 'pHashVersion' | 'width' | 'height'>;
-type PendingCover = { bytes: Buffer; observation?: Observation; scrobbleId?: string; retryAt: number; delay: number };
-type Delivery = { status: number; sent?: boolean; coverSkipped?: boolean; scrobbleId?: string };
+type Credit = { playbackId: string; music: PlaybackMetadata };
+type QueuedEvent = { eventId: string } | { playbackId: string; metadata: Record<string, unknown> } | Credit;
+const eventKey = (event: QueuedEvent) => 'playbackId' in event ? event.playbackId : event.eventId;
+type PendingCover = { bytes: Buffer; observation?: Artwork; uploadPath?: string; retryAt: number; delay: number };
+type Delivery = { status: number; sent?: boolean; coverSkipped?: boolean; uploadPath?: string };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 interface Saved {
   url: string;
   enabled: boolean;
   encryptedToken?: string;
-  queue: Scrobble[];
+  queue: QueuedEvent[];
   lastSent: number | null;
   rejected: number;
   blocked?: 'auth' | 'endpoint';
@@ -52,21 +44,15 @@ function endpoint(input: string) {
   return url.origin;
 }
 
-function metadata(value?: string, limit = 512) {
-  return value?.trim() ? Array.from(value.replace(/\0/g, '')).slice(0, limit).join('') : undefined;
-}
-
-function positive(value?: number) {
-  return value !== undefined && Number.isInteger(value) && value > 0 && value <= 2147483647 ? value : undefined;
-}
-
 export class ScrobblerService {
   private saved: Saved = { url: defaultUrl, enabled: false, queue: [], lastSent: null, rejected: 0 };
   private token = '';
   private error: DeliveryError = '';
   private readonly tracker = new ListeningTracker();
   private readonly artwork = new ArtworkConfirmation();
-  private staged: Scrobble[] = [];
+  private current?: AnnouncedPlayback;
+  private lastObserved?: number;
+  private staged: QueuedEvent[] = [];
   // Keep at most four GSMTC images in memory. The persistent queue contains track metadata only.
   private covers = new Map<string, PendingCover>();
   private operations: Promise<unknown> = Promise.resolve();
@@ -81,7 +67,7 @@ export class ScrobblerService {
 
   constructor(private file: string, private crypto: TokenStorage,
     private publish: (state: ScrobblerState) => void, private send = fetch,
-    private nowPlaying?: NowPlayingReporter) {
+    private nowPlaying?: NowPlayingReporter, private client?: ClientInfo) {
     this.ready = this.load();
   }
 
@@ -100,7 +86,7 @@ export class ScrobblerService {
         const saved = JSON.parse(await readFile(this.file, 'utf8')) as Saved;
         if (!Array.isArray(saved.queue) || endpoint(saved.url) !== saved.url) throw new Error();
         // Older profiles may contain Thumbnail, which the current API rejects.
-        for (const event of saved.queue as Array<Scrobble & { Thumbnail?: string }>) delete event.Thumbnail;
+        for (const event of saved.queue as Array<QueuedEvent & { Thumbnail?: string }>) delete event.Thumbnail;
         this.saved = saved;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -132,20 +118,47 @@ export class ScrobblerService {
 
   private notify() { this.publish(this.snapshot()); }
 
-  async configure(input: ScrobblerSettings) {
+  private async signIn(url: string, credentials: NonNullable<ScrobblerSettings['credentials']>) {
+    if (!credentials || typeof credentials.username !== 'string' || !credentials.username.trim() ||
+        credentials.username.length > 64 || typeof credentials.password !== 'string' ||
+        !credentials.password || credentials.password.length > 256) {
+      throw new Error('scrobbler.credentialsRequired');
+    }
+    let response: Response;
+    try {
+      response = await this.send(url + '/api/device/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: credentials.username.trim(), password: credentials.password }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch { throw new Error('scrobbler.signInError'); }
+    if (response.status === 401) throw new Error('scrobbler.credentialsRejected');
+    if (response.status !== 201) throw new Error('scrobbler.signInError');
+    const issued = await response.json().catch(() => null);
+    if (typeof issued?.token !== 'string' || !/^[\w-]{43}$/.test(issued.token)) {
+      throw new Error('scrobbler.signInError');
+    }
+    return issued.token as string;
+  }
+
+  async configure(input: ScrobblerSettings & { token?: string }) {
     await this.ready;
     return this.run(async () => {
       if (!this.loaded || this.stopped) throw new Error('Settings unavailable');
       const url = endpoint(input.url);
       const differentOrigin = url !== this.saved.url;
-      const token = input.token?.trim();
-      if (token && !/^[\w-]{43}$/.test(token)) throw new Error('scrobbler.invalidToken');
-      if (input.enabled && !token && (!this.token || differentOrigin)) throw new Error('scrobbler.tokenRequired');
+      if (input.enabled && input.credentials === undefined && !input.token && (!this.token || differentOrigin)) {
+        throw new Error('scrobbler.credentialsRequired');
+      }
       const previousUploads = differentOrigin ? this.pendingUploads() : [];
       if (differentOrigin && input.transferQueue !== true &&
           (this.saved.queue.length || this.staged.length || previousUploads.length)) {
         throw new Error('scrobbler.pendingOrigin');
       }
+      const token = input.credentials === undefined ? input.token?.trim() : await this.signIn(url, input.credentials);
+      if (input.token !== undefined && !/^[\w-]{43}$/.test(token ?? '')) throw new Error('scrobbler.invalidToken');
       const encryptedToken = token ? await this.crypto.encrypt(token)
         : differentOrigin ? undefined : this.saved.encryptedToken;
       const resetTracker = input.enabled !== this.saved.enabled;
@@ -153,7 +166,10 @@ export class ScrobblerService {
       await this.persist({ ...this.saved, enabled: input.enabled, url, encryptedToken, blocked });
       this.revision++;
       this.controller?.abort();
-      if (resetTracker) this.tracker.reset();
+      if (resetTracker) {
+        this.tracker.reset();
+        this.current = undefined;
+      }
       for (const [eventId] of previousUploads) this.covers.delete(eventId);
       this.token = token || (encryptedToken ? this.token : '');
       this.configureNowPlaying();
@@ -167,24 +183,35 @@ export class ScrobblerService {
   }
 
   consume(snapshot: MusicMetadataSnapshot, now = performance.now()) {
-    const artwork = this.artwork.observe(snapshot.playback, snapshot.artwork);
-    this.nowPlaying?.observe(snapshot.playback, artwork);
+    const track = snapshot.playback;
+    const artwork = this.artwork.observe(track, snapshot.artwork);
     if (!this.saved.enabled || !this.loaded || this.stopped) return;
-    const result = this.tracker.observe(snapshot.playback, { scrobbling: true, nowPlaying: false },
-      now, snapshot.updatedAt);
-    if (!result?.scrobble) return;
-    const track = result.track;
-    const Title = metadata(track.title), Artist = metadata(track.artist);
-    if (!Title?.trim() || !Artist?.trim()) return;
-    const eventId = randomUUID();
+    // Windows builds trackId from the album too. A late album name enriches the same playback.
+    const listeningTrack = track && track.trackId === JSON.stringify([track.sourceId, track.artist, track.title, track.album])
+      ? { ...track, trackId: JSON.stringify([track.sourceId, track.artist, track.title]) } : track;
+    const result = this.tracker.observe(listeningTrack, now);
+    const expired = this.lastObserved !== undefined && now - this.lastObserved >= 15000;
+    this.lastObserved = now;
+    if (!track?.playing || !result) {
+      this.current = undefined;
+      this.nowPlaying?.observe();
+      return;
+    }
+    const previous = result.newPlayback || expired ? undefined : this.current;
+    const metadata = windowsMetadata(track, previous?.metadata.startedAt ?? new Date(snapshot.updatedAt).toISOString(),
+      this.client, previous?.metadata);
+    if (!metadata) {
+      this.current = undefined;
+      this.nowPlaying?.observe();
+      return;
+    }
+    const playbackId = previous?.id ?? randomUUID();
+    this.current = { id: playbackId, metadata };
+    this.nowPlaying?.observe(this.current, artwork);
+    if (!result.scrobble) return;
     const bytes = this.covers.size < 4 ? artworkBytes(artwork) : undefined;
-    if (bytes) this.covers.set(eventId, { bytes, retryAt: 0, delay: 0 });
-    this.staged.push({
-      eventId, startedAt: new Date(result.startedAt * 1000).toISOString(), Title, Artist,
-      durationSeconds: result.duration,
-      AlbumTitle: metadata(track.album), AlbumArtist: metadata(track.albumArtist),
-      TrackNumber: positive(track.trackNumber), AlbumTrackCount: positive(track.albumTrackCount),
-    });
+    if (bytes) this.covers.set(playbackId, { bytes, retryAt: 0, delay: 0 });
+    this.staged.push({ playbackId, music: metadata });
     void this.run(() => this.flush()).catch(() => {
       this.error = 'storage';
       this.notify();
@@ -203,8 +230,8 @@ export class ScrobblerService {
   }
 
   private pendingUploads() {
-    return [...this.covers].filter(([eventId, cover]) =>
-      cover.scrobbleId && !this.saved.queue.some(event => event.eventId === eventId));
+    return [...this.covers].filter(([key, cover]) =>
+      cover.uploadPath && !this.saved.queue.some(event => eventKey(event) === key));
   }
 
   private schedule(delay = 0) {
@@ -227,22 +254,30 @@ export class ScrobblerService {
     }, delay);
   }
 
-  private async postEvent(url: string, event: Scrobble, token: string, signal: AbortSignal): Promise<Delivery> {
-    let cover = this.covers.get(event.eventId);
-    if (cover?.scrobbleId) return { status: 200, sent: true };
+  private async sendEvent(url: string, event: QueuedEvent, token: string, signal: AbortSignal): Promise<Delivery> {
+    const key = eventKey(event);
+    let cover = this.covers.get(key);
     if (cover && !cover.observation) {
       try {
         const { pHash, pHashVersion, width, height } = await inspectArtwork(cover.bytes);
         cover.observation = { pHash, pHashVersion, width, height };
       } catch {
-        this.covers.delete(event.eventId);
+        this.covers.delete(key);
         cover = undefined;
       }
     }
-    const response = await this.send(url + '/api/scrobbles', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    // Already queued legacy events keep the original endpoint and deduplication key.
+    const modern = 'playbackId' in event;
+    const path = modern ? playbackPath(event.playbackId) : '/api/scrobbles';
+    const artwork = cover?.observation;
+    const artworkSha256 = cover && createHash('sha256').update(cover.bytes).digest('hex');
+    const body = 'music' in event ? { music: { ...event.music, artwork, artworkSha256 } }
+      : 'metadata' in event ? { metadata: { ...event.metadata, artwork, artworkSha256 } }
+      : { ...event, artwork };
+    const response = await this.send(url + path + (modern ? '/credit' : ''), {
+      method: modern ? 'PUT' : 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...event, artwork: cover?.observation }),
+      body: JSON.stringify(body),
     });
     if (response.status !== 201 && response.status !== 200) {
       await response.body?.cancel();
@@ -252,8 +287,10 @@ export class ScrobblerService {
     const action = result.artwork?.action;
     if (!result.scrobbleId || !uuid.test(result.scrobbleId) || !action || !['none', 'reuse', 'upload'].includes(action)
       || (response.status === 200 && result.duplicate !== true)) return { status: 0 };
-    return { status: response.status, sent: true, coverSkipped: action === 'upload' && !cover,
-      scrobbleId: action === 'upload' && cover ? result.scrobbleId : undefined };
+    const needsUpload = action === 'upload' && (!modern || !this.nowPlaying?.handlesArtwork(key));
+    const uploadPath = modern ? path + '/artwork' : path + '/' + result.scrobbleId + '/artwork';
+    return { status: response.status, sent: true, coverSkipped: needsUpload && !cover,
+      uploadPath: needsUpload && cover ? uploadPath : undefined };
   }
 
   private async deliverCover(url: string, token: string, signal: AbortSignal, revision: number) {
@@ -263,7 +300,7 @@ export class ScrobblerService {
     let status = 0;
     let accepted = false;
     try {
-      const response = await this.send(url + '/api/scrobbles/' + cover.scrobbleId + '/artwork', {
+      const response = await this.send(url + cover.uploadPath, {
         method: 'PUT', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/octet-stream' },
         body: new Uint8Array(cover.bytes),
@@ -271,7 +308,7 @@ export class ScrobblerService {
       status = response.status;
       if (status === 200) accepted = (await response.json() as { action?: string }).action === 'reuse';
       else await response.body?.cancel();
-    } catch { /* The next PUT uses the same accepted scrobble ID. */ }
+    } catch { /* The next PUT uses the same artwork URL. */ }
 
     await this.run(async () => {
       if (revision !== this.revision || this.stopped) return;
@@ -301,21 +338,22 @@ export class ScrobblerService {
       return;
     }
     let result: Delivery = { status: 0 };
-    try { result = await this.postEvent(url, event, this.token, controller.signal); }
+    try { result = await this.sendEvent(url, event, this.token, controller.signal); }
     catch { /* Retry metadata until a valid response is received. */ }
     finally { this.controller = undefined; }
 
     await this.run(async () => {
       if (revision !== this.revision || this.stopped) return;
-      const { status, sent, coverSkipped, scrobbleId } = result;
+      const { status, sent, coverSkipped, uploadPath } = result;
       const invalid = [400, 413, 415, 422].includes(status);
       if (sent || invalid) {
         await this.persist({ ...this.saved, queue: this.saved.queue.slice(1),
           lastSent: sent ? Date.now() : this.saved.lastSent,
           rejected: sent ? this.saved.rejected : this.saved.rejected + 1 });
-        const cover = this.covers.get(event.eventId);
-        if (scrobbleId && cover) cover.scrobbleId = scrobbleId;
-        else this.covers.delete(event.eventId);
+        const key = eventKey(event);
+        const cover = this.covers.get(key);
+        if (uploadPath && cover) cover.uploadPath = uploadPath;
+        else this.covers.delete(key);
         this.error = coverSkipped ? 'artwork' : '';
         this.retry = 0;
       } else if (status && status < 500 && ![408, 425, 429].includes(status)) {

@@ -11,11 +11,9 @@ test('development and installed apps use separate Chromium and singleton profile
  const development=fixture(),installed=fixture({packaged:true});
  assert.notEqual(development.paths.userData,installed.paths.userData);
  for(const app of [development,installed]){assert.equal(app.paths.userData,app.paths.sessionData);assert.equal(app.lockProfile,app.paths.userData);assert.deepEqual(app.created,[app.paths.userData]);}
- assert.equal(development.result.credentialsFallback,installed.paths.userData);
- assert.equal(installed.result.credentialsFallback,undefined);
 });
-test('explicit test or portable user-data-dir is preserved and never reads production Last.fm keys',()=>{
- const f=fixture({custom:true});assert.equal(f.paths.userData,path.resolve('custom-profile'));assert.equal(f.paths.sessionData,f.paths.userData);assert.equal(f.result.credentialsFallback,undefined);
+test('explicit test or portable user-data-dir is preserved',()=>{
+ const f=fixture({custom:true});assert.equal(f.paths.userData,path.resolve('custom-profile'));assert.equal(f.paths.sessionData,f.paths.userData);
 });
 test('a second instance is rejected before opening any application window',()=>{
  assert.equal(fixture({lock:false}).result.ownsInstance,false);

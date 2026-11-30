@@ -10,6 +10,7 @@ import { AirplayOutput } from '../airplay2/output';
 import { LiveServer } from '../media-server/live-server';
 import { Controller } from '../dlna/controller';
 import type { RendererDevice, LiveState, PlaybackCommand } from '../../shared/types';
+import { playbackError, playbackLog } from '../runtime/playback-log';
 export class LiveSession extends EventEmitter {
  private source?:AudioSource;
  private streamTitle='SonaRelay Live';
@@ -27,6 +28,8 @@ export class LiveSession extends EventEmitter {
  private awaitingPlayback=false;
  private playbackRevision=0;
  private playbackStartedAt=0;
+ private lastLogState='';
+ private lastLogAt=0;
  private async checkPlayback(){
   if(!this.awaitingPlayback||!this.connected||this.commandBusy||this.checkingPlayback||this.state.playbackReady)return;
   const id=this.state.sessionId,revision=this.playbackRevision,controller=this.controller,output=this.airplay;
@@ -53,6 +56,15 @@ export class LiveSession extends EventEmitter {
   if(this.engine)this.state.pcmBytes=this.engine.bytes;
   if(this.server){this.state.connections=this.server.connections;this.state.httpRequests=this.server.requests;this.state.encodedBytes=this.server.encodedBytes;}
   if(this.airplay){this.state.packets=this.airplay.packets;this.state.timingExchanges=this.airplay.timingExchanges;this.state.underruns=this.airplay.underruns;}
+  const {sessionId,active,connected,playbackReady,status,error,connections,pcmBytes,encodedBytes,httpRequests,packets,timingExchanges,underruns}=this.state;
+  const summary={sessionId,active,connected,playbackReady,status:playbackError(status),error:playbackError(error),connections};
+  const key=JSON.stringify(summary);
+  const now=Date.now();
+  if(key!==this.lastLogState || (active && now-this.lastLogAt>=30000)){
+   playbackLog('relay.state',{...summary,pcmBytes,encodedBytes,httpRequests,packets,timingExchanges,underruns,
+    lastPcmAgeMs:this.engine?.lastDataAt ? now-this.engine.lastDataAt : undefined});
+   this.lastLogState=key;this.lastLogAt=now;
+  }
   this.emit('state',{...this.state});
  }
  async begin(device:RendererDevice,address:string,sampleRate:number,input:{source:AudioSource;title:string}):Promise<LiveState>{
@@ -70,6 +82,7 @@ export class LiveSession extends EventEmitter {
   this.volumeSupported=!!(device.capabilities?.includes('SetVolume')||device.services?.some(service=>service.actions.includes('SetVolume')));
   if(device.protocol==='airplay2')this.airplay=new AirplayOutput(device,address);
   this.state={playbackReady:false,encoding,volume:null,sessionId:randomBytes(16).toString('hex'),deviceId:device.id,active:true,connected:false,status:runtimeMessage('runtime029', {p0: encoding.toUpperCase()}),error:'',sampleRate,pcmBytes:0,encodedBytes:0,connections:0,httpRequests:0};
+  playbackLog('relay.begin',{sessionId:this.state.sessionId,protocol:device.protocol,encoding,sampleRate});
   try {
    await engine.start();
    if(this.airplay){const output=this.airplay;output.on('failure',message=>{if(this.airplay===output)void this.fail(message);});await output.prepare(engine,this.streamTitle);}
@@ -84,7 +97,7 @@ export class LiveSession extends EventEmitter {
     this.publish();void this.checkPlayback();
    },1000);
    this.publish();return {...this.state};
-  }catch(error){await this.stop();throw error;}
+  }catch(error){playbackLog('relay.beginError',{sessionId:this.state.sessionId,error:playbackError(error)});await this.stop();throw error;}
  }
  async connect(sessionId:string){
   if(this.commandBusy)throw new Error(runtimeMessage('runtime034'));
@@ -154,7 +167,11 @@ export class LiveSession extends EventEmitter {
   }catch(error){this.state.error=(error as Error).message;this.publish();throw error;}
   finally{this.commandBusy=false;}
  }
- private async fail(message:string){await this.stop();this.state.error=message;this.state.status=runtimeMessage('runtime044');this.publish();}
+ private async fail(message:string){
+  playbackLog('relay.failure',{sessionId:this.state.sessionId,error:playbackError(message),
+   lastPcmAgeMs:this.engine?.lastDataAt ? Date.now()-this.engine.lastDataAt : undefined});
+  await this.stop();this.state.error=message;this.state.status=runtimeMessage('runtime044');this.publish();
+ }
  async stop(){
   if(this.timer)clearInterval(this.timer);this.timer=undefined;
   this.playbackRevision++;this.awaitingPlayback=false;this.state.error='';

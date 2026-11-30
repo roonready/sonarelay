@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import type { MusicMetadataSnapshot, MusicPlaybackSnapshot } from '../../shared/types';
 import type { AudioSource } from '../audio/audio-source';
+import { playbackError, playbackLog } from './playback-log';
 
 export const loopbackSampleRate = 44100;
 const powershell = path.join(process.env.SystemRoot ?? 'C:/Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
@@ -35,15 +36,25 @@ class LoopbackSource implements AudioSource {
   constructor(private pid: number) {}
   onAudioData(receive: (pcm: Buffer) => void) { this.receive = receive; }
   start() {
+    playbackLog('capture.start', { pid: this.pid, sampleRate: loopbackSampleRate });
     const child = this.child = launch('process-loopback.ps1', '-ProcessId', String(this.pid));
     return new Promise<void>((resolve, reject) => {
       let tail: Buffer = Buffer.alloc(0);
       let diagnostic = '';
-      const timeout = setTimeout(() => reject(new Error('monitor.noPcm')), 8000);
+      let received = false;
+      const timeout = setTimeout(() => {
+        playbackLog('capture.noPcm', { pid: this.pid });
+        reject(new Error('monitor.noPcm'));
+      }, 8000);
       child.stderr.setEncoding('utf8').on('data', (message: string) => { diagnostic = (diagnostic + message).slice(-1000); });
-      child.once('error', error => { clearTimeout(timeout); reject(error); });
-      child.once('close', () => {
+      child.once('error', error => {
         clearTimeout(timeout);
+        playbackLog('capture.error', { pid: this.pid, error: playbackError(error) });
+        reject(error);
+      });
+      child.once('close', (code, signal) => {
+        clearTimeout(timeout);
+        playbackLog('capture.exit', { pid: this.pid, code, signal, requested: this.child !== child });
         if (this.child === child && diagnostic.trim()) console.error('Process Loopback:', diagnostic.trim());
         reject(new Error('monitor.captureFailed'));
       });
@@ -54,7 +65,12 @@ class LoopbackSource implements AudioSource {
         for (let offset = 0; offset < length; offset += 65536) {
           this.receive?.(data.subarray(offset, Math.min(length, offset + 65536)));
         }
-        if (length) { clearTimeout(timeout); resolve(); }
+        if (length && !received) {
+          received = true;
+          clearTimeout(timeout);
+          playbackLog('capture.firstPcm', { pid: this.pid });
+          resolve();
+        }
       });
     });
   }
@@ -86,15 +102,22 @@ export function registerWindowsMedia(ui: WebContents, onSnapshot: (snapshot: Mus
   };
   const empty = (error = '') => ({ artwork: null, updatedAt: Date.now(), error });
   const start = () => {
+    playbackLog('media.monitorStart');
     const process = child = launch('gsmtc.ps1');
     const lines = createInterface({ input: process.stdout });
     process.stderr.resume();
-    process.on('error', console.error);
+    process.on('error', error => {
+      playbackLog('media.monitorError', { error: playbackError(error) });
+      console.error(error);
+    });
     lines.on('line', line => {
       if (stopping) return;
       let media: CurrentMedia | null;
       try { media = JSON.parse(line) as CurrentMedia | null; }
       catch { return; }
+      if (sourceId !== media?.sourceId || snapshot.playback?.playing !== media?.playing) {
+        playbackLog('media.state', { source: media?.sourceId, playing: media?.playing });
+      }
       sourceId = media?.sourceId;
       lastUpdate = Date.now();
       if (!media) { if (snapshot.playback || snapshot.error) publish(empty()); return; }
@@ -103,9 +126,10 @@ export function registerWindowsMedia(ui: WebContents, onSnapshot: (snapshot: Mus
         trackId: JSON.stringify([sourceId, fields.artist, fields.title, fields.album]) };
       publish({ playback, artwork, updatedAt: lastUpdate, error: '' });
     });
-    process.once('close', () => {
+    process.once('close', (code, signal) => {
       lines.close();
       if (stopping) return;
+      playbackLog('media.monitorExit', { code, signal });
       sourceId = undefined;
       publish(empty('monitor.unavailable'));
       retry = setTimeout(start, 3000);
@@ -121,6 +145,7 @@ export function registerWindowsMedia(ui: WebContents, onSnapshot: (snapshot: Mus
       const current = sourceId;
       const image = process.platform === 'win32' && current && executable(current);
       if (!image || Date.now() - lastUpdate > 5000) {
+        playbackLog('capture.noSource', { source: current, stale: Date.now() - lastUpdate > 5000 });
         throw new Error('monitor.noSource');
       }
       let pid: number;
@@ -130,6 +155,7 @@ export function registerWindowsMedia(ui: WebContents, onSnapshot: (snapshot: Mus
         pid = Number(result.stdout.trim());
         if (!Number.isInteger(pid) || pid <= 0 || current !== sourceId) throw new Error();
       } catch {
+        playbackLog('capture.processUnavailable', { source: current, sourceChanged: current !== sourceId });
         throw new Error('monitor.ambiguousProcess');
       }
       return { source: new LoopbackSource(pid), title: snapshot.playback?.title || 'SonaRelay Live' };

@@ -8,7 +8,8 @@ const { t, d } = useI18n();
 const state = ref<ScrobblerState>();
 const url = ref('');
 const enabled = ref(false);
-const token = ref('');
+const username = ref('');
+const password = ref('');
 const busy = ref(false);
 const error = ref('');
 const confirmTransfer = ref(false);
@@ -36,18 +37,20 @@ async function save(transferQueue = false) {
   confirmTransfer.value = false;
   try {
     const value = await ipc.saveScrobbler({
-      url: url.value, enabled: enabled.value, token: token.value || undefined, transferQueue,
+      url: url.value, enabled: enabled.value, transferQueue,
+      credentials: username.value || password.value ? { username: username.value, password: password.value } : undefined,
     });
     if (!disposed) {
       fill(value);
-      token.value = '';
+      username.value = '';
+      password.value = '';
     }
   } catch (reason) {
     if (String(reason).includes('scrobbler.pendingOrigin')) {
       confirmTransfer.value = true;
       return;
     }
-    const keys = ['invalidUrl', 'invalidToken', 'tokenRequired'];
+    const keys = ['invalidUrl', 'credentialsRequired', 'credentialsRejected', 'signInError'];
     error.value = 'scrobbler.' + (keys.find(key => String(reason).includes('scrobbler.' + key)) ?? 'saveError');
   } finally { busy.value = false; }
 }
@@ -60,8 +63,9 @@ async function save(transferQueue = false) {
       <label class="switch"><input v-model="enabled" type="checkbox"> {{ t('scrobbler.enabled') }}</label>
       <label>{{ t('scrobbler.url') }}<input v-model.trim="url" type="url" required maxlength="2048"
         :disabled="busy" @input="confirmTransfer = false"></label>
-      <label>{{ t('scrobbler.token') }}<input v-model.trim="token" type="password" autocomplete="off" maxlength="128"
-        :placeholder="state.hasToken ? t('scrobbler.savedToken') : ''"></label>
+      <p v-if="state.hasToken" class="session-status">{{ t('scrobbler.sessionSaved') }}</p>
+      <label>{{ t('scrobbler.username') }}<input v-model.trim="username" autocomplete="username" maxlength="64" :disabled="busy"></label>
+      <label>{{ t('scrobbler.password') }}<input v-model="password" type="password" autocomplete="current-password" maxlength="256" :disabled="busy"></label>
       <div v-if="confirmTransfer" class="queue-transfer">
         <p>{{ t('scrobbler.confirmTransfer', { url }) }}</p>
         <p>{{ t('scrobbler.transferArtworkNote') }}</p>
@@ -70,7 +74,7 @@ async function save(transferQueue = false) {
           <button type="button" @click="confirmTransfer = false">{{ t('scrobbler.cancelTransfer') }}</button>
         </div>
       </div>
-      <button v-else :disabled="busy">{{ t('scrobbler.save') }}</button>
+      <button v-else :disabled="busy">{{ t(username || password ? 'scrobbler.signIn' : 'scrobbler.save') }}</button>
       <div class="delivery" role="status">
         <p>{{ t('scrobbler.pending', { count: state.pending }) }}</p>
         <p v-if="state.lastSent">{{ t('scrobbler.lastSent', { time: d(state.lastSent, 'time') }) }}</p>
@@ -94,4 +98,5 @@ button { justify-self: start; padding: 8px 10px; border: 1px solid #394359; bord
 .queue-transfer p { margin: 0 0 6px; overflow-wrap: anywhere; }
 .queue-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .delivery p { margin: 2px 0; font-size: 12px; color: #aab5c8; }
+.session-status { margin: 0; font-size: 12px; color: #aab5c8; }
 </style>

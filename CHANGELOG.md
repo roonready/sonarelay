@@ -2,6 +2,13 @@
 
 Versions follow Semantic Versioning. Stable releases use `x.y.z`; beta releases use `x.y.z-beta.N`.
 
+## [1.4.0-beta.15] - 2026-11-30
+
+- Add a rotating playback log for Windows audio capture and receiver connection diagnostics.
+- Sign in to Audio Scrobbler with a username and password.
+- Send the full Windows media snapshot and use a single playback ID for history, Now Playing, and artwork.
+- Remove the Last.fm integration and custom proxy settings.
+
 ## [1.4.0-beta.14] - 2026-11-28
 
 - Allow users to correct the Audio Scrobbler API address and transfer their pending scrobbles to it after confirming the change.

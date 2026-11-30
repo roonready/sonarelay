@@ -4,11 +4,10 @@ import { Discovery } from './discovery/ssdp';
 import { registerHandlers } from './ipc/handlers';
 import { configureBackgroundAudio } from './runtime/background-audio';
 import { loopbackSampleRate, registerWindowsMedia } from './runtime/windows-media';
-import { registerLastfm } from './lastfm/ipc';
 import { registerScrobbler } from './scrobbler/ipc';
 import { registerUpdates } from './updates/ipc';
 import { configureProfile } from './runtime/profile';
-import { registerProxy } from './network/proxy';
+import { startPlaybackLog } from './runtime/playback-log';
 configureBackgroundAudio(app.commandLine);
 const profile = configureProfile(app);
 function createWindow() {
@@ -22,11 +21,8 @@ function createWindow() {
   window.once('ready-to-show', () => {
     window.show();
   });
-  const proxy = registerProxy(window.webContents);
-  const lastfm=registerLastfm(window.webContents,profile.credentialsFallback,proxy.transport,proxy.browserProxy);
   const scrobbler = registerScrobbler(window.webContents);
   const media = registerWindowsMedia(window.webContents, snapshot => {
-    lastfm.consume(snapshot);
     scrobbler.consume(snapshot);
   });
   window.webContents.on('preload-error', (_event, file, error) => {
@@ -47,16 +43,15 @@ function createWindow() {
   const shutdown = () => {
     if (shutdownTask) return shutdownTask;
     closing=true;
-    const lastfmShutdown=lastfm.dispose();
     const metadataShutdown=media.dispose();
-    shutdownTask=Promise.allSettled([cleanup(), lastfmShutdown, scrobbler.dispose(), metadataShutdown]).then(async results=>{
+    shutdownTask=Promise.allSettled([cleanup(), scrobbler.dispose(), metadataShutdown]).then(async results=>{
       await discovery.dispose();
       for (const result of results) if (result.status==='rejected') throw result.reason;
     });
     return shutdownTask;
   };
   const updates=registerUpdates(window,async()=>{await shutdown().catch(error=>console.error('Shutdown:',error));shutdownComplete=true;});
-  window.on('closed',()=>{updates.dispose();proxy.dispose();});
+  window.on('closed',()=>{updates.dispose();});
   void ready.then(() => {
     if (!closing) updates.start();
     if (!closing&&discovery.state.selectedAddress) void discovery.scan(discovery.state.selectedAddress).catch(console.error);
@@ -81,6 +76,7 @@ app.on('second-instance',()=>{
   if(window){if(window.isMinimized())window.restore();window.show();window.focus();}
 });
 app.whenReady().then(() => {
+  startPlaybackLog(app.getPath('userData'), app.getVersion());
   ipcMain.handle('app:system-language', event => {
     if (!BrowserWindow.getAllWindows().some(window => window.webContents === event.sender)) throw new Error('Forbidden');
     return app.getSystemLocale();

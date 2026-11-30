@@ -16,13 +16,15 @@ function Receive-WinRT($Operation, [type]$ResultType) {
     if (!$task.Wait(3000)) { $Operation.Cancel(); throw 'GSMTC request timed out.' }
     $task.GetAwaiter().GetResult()
 }
-function Read-Artwork($Thumbnail) {
+function Read-Artwork($Thumbnail, [hashtable]$Details) {
     if ($null -eq $Thumbnail) { return }
     $image = Receive-WinRT ($Thumbnail.OpenReadAsync()) $imageType
     if ($null -eq $image) { return }
     $stream = $asStream.Invoke($null, @($image))
     try {
-        if ($stream.Length -lt 4 -or $stream.Length -gt 4194304) { return }
+        $Details.ContentType = [string]$image.ContentType
+        $Details.SizeBytes = $stream.Length
+        if ($stream.Length -lt 4 -or $stream.Length -gt 4194304) { $Details.ReadStatus = 'invalid-size'; return }
         $memory = [IO.MemoryStream]::new()
         try {
             $stream.CopyTo($memory)
@@ -33,10 +35,50 @@ function Read-Artwork($Thumbnail) {
             elseif ($head -eq '47-49-46-38') { $mime = 'image/gif' }
             elseif ($head -eq '52-49-46-46' -and $bytes.Length -ge 12 -and
                 [Text.Encoding]::ASCII.GetString($bytes, 8, 4) -eq 'WEBP') { $mime = 'image/webp' }
-            else { return }
+            else { $Details.ReadStatus = 'unsupported-format'; return }
+            $Details.DetectedContentType = $mime
+            $Details.ReadStatus = 'read'
             'data:' + $mime + ';base64,' + [Convert]::ToBase64String($bytes)
         } finally { $memory.Dispose() }
     } finally { $stream.Dispose() }
+}
+function Read-GsmtcSnapshot($Session, $Media, $Playback, $Timeline, [hashtable]$Thumbnail) {
+    $controlState = $null
+    if ($null -ne $Playback.Controls) {
+        $controlState = @{}
+        foreach ($name in 'IsChannelDownEnabled', 'IsChannelUpEnabled', 'IsFastForwardEnabled',
+            'IsNextEnabled', 'IsPauseEnabled', 'IsPlaybackPositionEnabled', 'IsPlaybackRateEnabled',
+            'IsPlayEnabled', 'IsPlayPauseToggleEnabled', 'IsPreviousEnabled', 'IsRecordEnabled',
+            'IsRepeatEnabled', 'IsRewindEnabled', 'IsShuffleEnabled', 'IsStopEnabled') {
+            $controlState[$name] = $Playback.Controls.$name
+        }
+    }
+    $timelineState = $null
+    if ($null -ne $Timeline) {
+        $timelineState = @{
+            StartTime = $Timeline.StartTime.TotalSeconds; EndTime = $Timeline.EndTime.TotalSeconds
+            MinSeekTime = $Timeline.MinSeekTime.TotalSeconds; MaxSeekTime = $Timeline.MaxSeekTime.TotalSeconds
+            Position = $Timeline.Position.TotalSeconds; LastUpdatedTime = $Timeline.LastUpdatedTime.ToString('o')
+        }
+    }
+    @{
+        SourceAppUserModelId = $Session.SourceAppUserModelId
+        MediaProperties = @{
+            Title = [string]$Media.Title; Subtitle = [string]$Media.Subtitle
+            Artist = [string]$Media.Artist; AlbumTitle = [string]$Media.AlbumTitle
+            AlbumArtist = [string]$Media.AlbumArtist; AlbumTrackCount = $Media.AlbumTrackCount
+            TrackNumber = $Media.TrackNumber; Genres = @($Media.Genres | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ })
+            PlaybackType = $(if ($null -ne $Media.PlaybackType) { [string]$Media.PlaybackType })
+            Thumbnail = $Thumbnail
+        }
+        PlaybackInfo = @{
+            PlaybackStatus = [string]$Playback.PlaybackStatus; PlaybackRate = $Playback.PlaybackRate
+            PlaybackType = $(if ($null -ne $Playback.PlaybackType) { [string]$Playback.PlaybackType })
+            AutoRepeatMode = $(if ($null -ne $Playback.AutoRepeatMode) { [string]$Playback.AutoRepeatMode })
+            IsShuffleActive = $Playback.IsShuffleActive; Controls = $controlState
+        }
+        TimelineProperties = $timelineState
+    }
 }
 try {
     $stdin = [Console]::OpenStandardInput()
@@ -52,6 +94,7 @@ try {
             if ($null -eq $selected -or ($isPlaying -and !$playing) -or
                 ($isPlaying -eq $playing -and [object]::ReferenceEquals($item, $current))) {
                 $selected = $item
+                $selectedPlayback = $playbackInfo
                 $playing = $isPlaying
                 $rate = $playbackInfo.PlaybackRate
                 $sessionPlaybackType = $playbackInfo.PlaybackType
@@ -63,7 +106,11 @@ try {
             try {
                 $media = Receive-WinRT ($selected.TryGetMediaPropertiesAsync()) $mediaType
                 $art = $null
-                try { $art = Read-Artwork $media.Thumbnail } catch {}
+                $thumbnail = @{ Present = $null -ne $media.Thumbnail }
+                if ($thumbnail.Present) {
+                    $thumbnail.ReadStatus = 'unavailable'
+                    try { $art = Read-Artwork $media.Thumbnail $thumbnail } catch {}
+                }
                 $timeline = $selected.GetTimelineProperties()
                 $position = $null
                 $duration = $null
@@ -90,12 +137,14 @@ try {
                 if (-not [string]::IsNullOrWhiteSpace($media.AlbumArtist)) { $result.albumArtist = [string]$media.AlbumArtist }
                 if ($media.TrackNumber -gt 0) { $result.trackNumber = [long]$media.TrackNumber }
                 if ($media.AlbumTrackCount -gt 0) { $result.albumTrackCount = [long]$media.AlbumTrackCount }
+                try { $result.gsmtc = Read-GsmtcSnapshot $selected $media $selectedPlayback $timeline $thumbnail }
+                catch { [Console]::Error.WriteLine($_.Exception.GetBaseException().Message.Trim()) }
             } catch {
                 $result = @{sourceId=$selected.SourceAppUserModelId; artist=''; title=''; album='';
                     playing=$playing; position=$null; duration=$null; rate=$rate; artwork=$null}
             }
         }
-        [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress))
+        [Console]::WriteLine((ConvertTo-Json -InputObject $result -Compress -Depth 8))
         Start-Sleep -Milliseconds 1000
     }
 } catch {

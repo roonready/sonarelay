@@ -14,7 +14,8 @@ export function registerScrobbler(ui: WebContents) {
       if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error('Secure storage unavailable');
       return (await safeStorage.decryptStringAsync(Buffer.from(value, 'base64'))).result;
     },
-  }, state => { if (!ui.isDestroyed()) ui.send('scrobbler:state', state); }, fetch, new NowPlayingReporter());
+  }, state => { if (!ui.isDestroyed()) ui.send('scrobbler:state', state); }, fetch, new NowPlayingReporter(),
+  { name: 'SonaRelay', version: app.getVersion() });
 
   ipcMain.handle('scrobbler:get', async event => {
     if (event.sender !== ui) throw new Error('Forbidden');
@@ -24,11 +25,11 @@ export function registerScrobbler(ui: WebContents) {
   ipcMain.handle('scrobbler:save', async (event, input: ScrobblerSettings) => {
     if (event.sender !== ui) throw new Error('Forbidden');
     if (!input || typeof input.url !== 'string' || input.url.length > 2048 || typeof input.enabled !== 'boolean' ||
-        (input.token !== undefined && (typeof input.token !== 'string' || input.token.length > 128)) ||
         (input.transferQueue !== undefined && typeof input.transferQueue !== 'boolean')) {
       throw new Error('Invalid settings');
     }
-    return service.configure(input);
+    const { url, enabled, credentials, transferQueue } = input;
+    return service.configure({ url, enabled, credentials, transferQueue });
   });
 
   return {

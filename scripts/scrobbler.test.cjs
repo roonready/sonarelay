@@ -3,13 +3,12 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const sharp = require('sharp');
-const { mkdtemp, readFile, rm } = require('node:fs/promises');
+const { mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
 const { ScrobblerService } = require('../src/main/scrobbler/service.ts');
 const { NowPlayingReporter } = require('../src/main/scrobbler/now-playing.ts');
-const { LastfmTracker } = require('../src/main/lastfm/tracker.ts');
 
 const origin = 'http://127.0.0.1:3000';
 const token = 'a'.repeat(43);
@@ -23,17 +22,22 @@ const crypto = {
   encrypt: async value => Buffer.from(value).toString('base64'),
   decrypt: async value => Buffer.from(value, 'base64').toString(),
 };
-function play(client, start, lastfm, artwork = null) {
-  const submissions = [];
+const playbackPath = id => '/api/playbacks/' + id;
+function creditRequest(url, request, server = origin) {
+  assert.equal(request.method, 'PUT');
+  assert.ok(url.startsWith(server + playbackPath('')));
+  const match = /^\/api\/playbacks\/([\da-f-]{36})\/credit$/.exec(new URL(url).pathname);
+  assert.ok(match, url);
+  return { playbackId: match[1], music: JSON.parse(request.body).music };
+}
+function play(client, start, artwork = null) {
   for (let position = 0; position <= 20; position++) {
     const now = start + position * 1000;
     const playback = { title: 'Song', artist: 'A feat. B', album: 'Album',
       trackNumber: 1, albumTrackCount: 12, duration: 39.5, position, trackId: 'song',
       playing: true, rate: 1 };
     client.consume({ playback, artwork, updatedAt: epoch + now, error: '' }, now);
-    if (lastfm) submissions.push(...lastfm.observe(playback, { scrobbling: true, nowPlaying: true }, now, epoch + now));
   }
-  return submissions;
 }
 
 async function eventually(predicate) {
@@ -44,7 +48,7 @@ async function eventually(predicate) {
   assert.fail('Expected delivery state did not appear');
 }
 
-test('shares Last.fm qualification and retries the same persisted event after restart', async t => {
+test('qualifies playback and retries the same persisted event after restart', async t => {
   const lanOrigin = 'http://192.168.1.14:5173';
   const dir = await mkdtemp(join(tmpdir(), 'sonarelay-scrobbler-'));
   const file = join(dir, 'scrobbles.json');
@@ -52,21 +56,32 @@ test('shares Last.fm qualification and retries the same persisted event after re
   t.after(async () => { await client?.dispose(); await rm(dir, { recursive: true, force: true }); });
   const events = [];
   const send = async (url, request) => {
-    assert.equal(url, lanOrigin + '/api/scrobbles');
+    if (url === lanOrigin + '/api/device/session') {
+      assert.equal(request.method, 'POST');
+      assert.equal(request.redirect, 'error');
+      const { username, password } = JSON.parse(request.body);
+      assert.equal(username, 'listener');
+      if (password !== ' test password ') return new Response(null, { status: 401 });
+      return Response.json({ username, token }, { status: 201 });
+    }
     assert.equal(request.headers.Authorization, 'Bearer ' + token);
     assert.equal(request.redirect, 'error');
     const saved = JSON.parse(await readFile(file, 'utf8'));
-    const event = JSON.parse(request.body);
-    assert.equal(saved.queue[0].eventId, event.eventId);
+    const event = creditRequest(url, request, lanOrigin);
+    assert.deepEqual(saved.queue[0], event);
     events.push(event);
     if (events.length === 1) return new Response(null, { status: 503 });
     if (events.length === 2) return accepted(200);
     return accepted();
   };
   client = new ScrobblerService(file, crypto, () => {}, send);
-  await client.configure({ url: lanOrigin, enabled: true, token });
-  const lastfm = play(client, 0, new LastfmTracker()).filter(x => x.method === 'track.scrobble');
-  assert.equal(lastfm.length, 1);
+  await assert.rejects(client.configure({ url: lanOrigin, enabled: true,
+    credentials: { username: 'listener', password: 'incorrect' } }), /credentialsRejected/);
+  assert.equal(client.snapshot().hasToken, false);
+  await client.configure({ url: lanOrigin, enabled: true,
+    credentials: { username: ' listener ', password: ' test password ' } });
+  assert.ok(!(await readFile(file, 'utf8')).includes('test password'));
+  play(client, 0);
   await eventually(() => client.snapshot().error === 'retry');
   assert.equal(client.snapshot().pending, 1);
   assert.equal(client.snapshot().token, undefined);
@@ -76,16 +91,39 @@ test('shares Last.fm qualification and retries the same persisted event after re
   await client.ready;
   await eventually(() => client.snapshot().pending === 0);
   assert.deepEqual(events[0], events[1]);
-  assert.deepEqual({ ...events[0], eventId: undefined }, {
-    eventId: undefined, startedAt: new Date(epoch).toISOString(), Title: 'Song', Artist: 'A feat. B',
-    AlbumTitle: 'Album', TrackNumber: 1, AlbumTrackCount: 12, durationSeconds: 39.5,
+  assert.deepEqual(events[0].music, {
+    startedAt: new Date(epoch).toISOString(),
+    observations: [{ method: 'windows-gsmtc', data: {
+      title: 'Song', artist: 'A feat. B', album: 'Album', trackNumber: 1, albumTrackCount: 12, duration: 39.5,
+      rate: 1, position: 0, playing: true,
+    } }],
   });
   play(client, 30000);
   await eventually(() => events.length === 3 && client.snapshot().pending === 0);
-  assert.notEqual(events[2].eventId, events[0].eventId);
+  assert.notEqual(events[2].playbackId, events[0].playbackId);
   play(client, 52000);
   await eventually(() => events.length === 4 && client.snapshot().pending === 0);
-  assert.notEqual(events[3].eventId, events[2].eventId);
+  assert.notEqual(events[3].playbackId, events[2].playbackId);
+});
+
+test('retries a legacy queue through the old API and keeps its deduplication key', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sonarelay-legacy-queue-'));
+  const file = join(dir, 'queue.json');
+  const legacy = { eventId: 'already-attempted', startedAt: new Date(epoch).toISOString(), Title: 'Old', Artist: 'Artist' };
+  const flat = { startedAt: legacy.startedAt, Title: 'Earlier playback', Artist: 'Artist' };
+  await writeFile(file, JSON.stringify({ url: origin, enabled: true, encryptedToken: await crypto.encrypt(token),
+    queue: [{ ...legacy, Thumbnail: 'https://example.test/image' }, { playbackId: 'old-playback-id', metadata: flat }],
+    lastSent: null, rejected: 0 }));
+  const sent = [];
+  const client = new ScrobblerService(file, crypto, () => {}, async (url, request) => {
+    sent.push([url, request.method, JSON.parse(request.body)]);
+    return accepted(200);
+  });
+  t.after(async () => { await client.dispose(); await rm(dir, { recursive: true, force: true }); });
+  await client.ready;
+  await eventually(() => sent.length === 2 && client.snapshot().pending === 0);
+  assert.deepEqual(sent, [[origin + '/api/scrobbles', 'POST', legacy],
+    [origin + '/api/playbacks/old-playback-id/credit', 'PUT', { metadata: flat }]]);
 });
 
 test('retains a blocked queue until token replacement and records a rejected event', async t => {
@@ -120,13 +158,13 @@ test('changes an incorrect address and resends the queue with the original event
   let oldEvent;
   let newEvent;
   const client = new ScrobblerService(file, crypto, () => {}, async (url, request) => {
-    const event = JSON.parse(request.body);
-    if (url === wrong + '/api/scrobbles') {
+    const isWrong = url.startsWith(wrong + '/');
+    const event = creditRequest(url, request, isWrong ? wrong : origin);
+    if (isWrong) {
       assert.equal(request.headers.Authorization, 'Bearer ' + token);
       oldEvent = event;
       return new Response(null, { status: 404 });
     }
-    assert.equal(url, origin + '/api/scrobbles');
     assert.equal(request.headers.Authorization, 'Bearer ' + replacement);
     newEvent = event;
     return accepted();
@@ -136,7 +174,7 @@ test('changes an incorrect address and resends the queue with the original event
   play(client, 0);
   await eventually(() => client.snapshot().error === 'endpoint');
 
-  await assert.rejects(client.configure({ url: origin, enabled: true, transferQueue: true }), /tokenRequired/);
+  await assert.rejects(client.configure({ url: origin, enabled: true, transferQueue: true }), /credentialsRequired/);
   await assert.rejects(client.configure({ url: origin, enabled: true, token: replacement }), /pendingOrigin/);
   assert.equal(client.snapshot().url, wrong);
   assert.equal(client.snapshot().pending, 1);
@@ -153,17 +191,21 @@ test('changing the address cancels uploads for scrobbles accepted by the previou
   const bytes = await sharp({ create: { width: 24, height: 17, channels: 3, background: '#7b9dbd' } }).png().toBuffer();
   const artwork = 'data:image/png;base64,' + bytes.toString('base64');
   let upload;
+  let credited;
   const client = new ScrobblerService(join(dir, 'queue.json'), crypto, () => {}, async (url, request) => {
-    if (request.method === 'POST') return accepted(201, 'upload');
+    if (url.endsWith('/credit')) {
+      credited = creditRequest(url, request);
+      return accepted(201, 'upload');
+    }
     upload = request;
-    assert.equal(url, origin + '/api/scrobbles/' + acceptedId + '/artwork');
+    assert.equal(url, origin + playbackPath(credited.playbackId) + '/artwork');
     return new Promise(resolve => {
       request.signal.addEventListener('abort', () => resolve(new Response(null, { status: 503 })), { once: true });
     });
   });
   t.after(async () => { await client.dispose(); await rm(dir, { recursive: true, force: true }); });
   await client.configure({ url: origin, enabled: true, token });
-  play(client, 0, undefined, artwork);
+  play(client, 0, artwork);
   await eventually(() => upload);
   const { pending, url } = await client.configure({
     url: 'http://192.168.1.90:5173', enabled: true, token: replacement, transferQueue: true,
@@ -180,49 +222,51 @@ test('sends pHash then retries only PUT, while new listens can reuse the cover w
     create: { width: 24, height: 17, channels: 3, background: '#7b9dbd' },
   }).png().toBuffer();
   const dataUrl = 'data:image/png;base64,' + bytes.toString('base64');
-  const methods = [];
+  const actions = [];
+  const creditedIds = [];
   let uploads = 0;
   let posts = 0;
   const client = new ScrobblerService(path, crypto, () => {}, async (url, request) => {
-    methods.push(request.method);
+    actions.push(url.split('/').at(-1));
     assert.equal(request.headers.Authorization, 'Bearer ' + token);
     const saved = await readFile(path, 'utf8');
     assert.equal(saved.includes(bytes.toString('base64')), false);
-    if (request.method === 'PUT') {
-      assert.equal(url, origin + '/api/scrobbles/' + acceptedId + '/artwork');
+    if (url.endsWith('/artwork')) {
+      assert.equal(url, origin + playbackPath(creditedIds[0]) + '/artwork');
       assert.deepEqual(Buffer.from(request.body), bytes);
       assert.equal(JSON.parse(saved).queue.length, 0);
       if (++uploads === 1) return new Response(null, { status: 503 });
       return Response.json({ action: 'reuse' });
     }
-    assert.equal(url, origin + '/api/scrobbles');
-    const event = JSON.parse(request.body);
-    assert.deepEqual(event.artwork, { pHash: '0000000000000000', pHashVersion: 1, width: 24, height: 17 });
-    assert.equal(Object.hasOwn(JSON.parse(saved).queue[0], 'artwork'), false);
-    assert.equal(Object.hasOwn(event, 'Thumbnail'), false);
+    const event = creditRequest(url, request);
+    creditedIds.push(event.playbackId);
+    assert.deepEqual(event.music.artwork, { pHash: '0000000000000000', pHashVersion: 1, width: 24, height: 17 });
+    assert.equal(event.music.artworkSha256, createHash('sha256').update(bytes).digest('hex'));
+    assert.equal(Object.hasOwn(JSON.parse(saved).queue[0].music, 'artwork'), false);
+    assert.equal(Object.hasOwn(event.music, 'Thumbnail'), false);
+    assert.equal(Object.hasOwn(event.music.observations[0].data, 'artwork'), false);
     return accepted(201, ++posts === 1 ? 'upload' : 'reuse');
   });
   t.after(async () => { await client.dispose(); await rm(dir, { recursive: true, force: true }); });
   await client.configure({ url: origin, enabled: true, token });
-  play(client, 0, undefined, dataUrl);
+  play(client, 0, dataUrl);
   await eventually(() => uploads === 1 && client.snapshot().error === 'retry');
   assert.ok(client.snapshot().lastSent);
-  play(client, 30000, undefined, dataUrl);
+  play(client, 30000, dataUrl);
   await eventually(() => client.snapshot().pending === 0);
-  assert.deepEqual(methods, ['POST', 'PUT', 'POST', 'PUT']);
+  assert.deepEqual(actions, ['credit', 'artwork', 'credit', 'artwork']);
 });
 
 test('a malformed GSMTC cover leaves the scrobble deliverable without an image', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sonarelay-no-artwork-'));
   let posted;
-  const client = new ScrobblerService(join(dir, 'queue.json'), crypto, () => {}, async (_url, request) => {
-    assert.equal(request.method, 'POST');
-    posted = JSON.parse(request.body);
+  const client = new ScrobblerService(join(dir, 'queue.json'), crypto, () => {}, async (url, request) => {
+    posted = creditRequest(url, request).music;
     return accepted();
   });
   t.after(async () => { await client.dispose(); await rm(dir, { recursive: true, force: true }); });
   await client.configure({ url: origin, enabled: true, token });
-  play(client, 0, undefined, 'data:image/png;base64,AA==');
+  play(client, 0, 'data:image/png;base64,AA==');
   await eventually(() => client.snapshot().pending === 0 && posted);
   assert.equal(posted.artwork, undefined);
 });
@@ -246,87 +290,132 @@ test('reports playback before a scrobble and clears only the current playback on
   }, reporter);
   t.after(async () => { await service.dispose(); await rm(dir, { recursive: true, force: true }); });
   await service.configure({ url: origin, enabled: true, token });
+  let observedAt = 0;
   function observe(title, position, playing = true) {
     service.consume({ playback: playingTrack(title, position, playing), artwork: null,
-      updatedAt: epoch + position * 1000, error: '' }, position * 1000);
+      updatedAt: epoch + observedAt, error: '' }, observedAt);
+    observedAt += 1000;
   }
   observe('North', 0);
   await eventually(() => signals.length === 1);
-  const first = signals[0].body;
-  assert.deepEqual(signals[0], { method: 'PUT', url: origin + '/api/now-playing',
-    body: { playbackId: first.playbackId, Title: 'North', Artist: 'Artist', AlbumTitle: 'Album' } });
+  const first = signals[0];
+  assert.match(first.url, /\/api\/playbacks\/[\da-f-]{36}$/);
+  assert.equal(first.method, 'PUT');
+  assert.equal(first.body.music.observations[0].data.title, 'North');
+  assert.equal(first.body.music.observations[0].data.artist, 'Artist');
+  assert.equal(first.body.music.observations[0].data.album, 'Album');
+  assert.equal(first.body.music.startedAt, new Date(epoch).toISOString());
+  assert.equal(first.body.music.Title, undefined);
   assert.equal(savedScrobbles, 0);
   observe('North', 4);
   observe('South', 0);
-  await eventually(() => signals.length === 2);
-  const current = signals[1].body;
-  assert.notEqual(current.playbackId, first.playbackId);
-  assert.equal(current.Title, 'South');
-  observe('South', 2, false);
   await eventually(() => signals.length === 3);
-  assert.equal(signals[2].method, 'DELETE');
-  assert.equal(signals[2].url, origin + '/api/now-playing/' + current.playbackId);
-  observe('South', 2);
+  const current = signals[1];
+  assert.notEqual(current.url, first.url);
+  assert.equal(current.body.music.observations[0].data.title, 'South');
+  assert.deepEqual(signals[2], { method: 'PUT', url: first.url + '/finish', body: { reason: 'finished' } });
+  observe('South', 2, false);
   await eventually(() => signals.length === 4);
-  assert.notEqual(signals[3].body.playbackId, current.playbackId);
+  assert.deepEqual(signals[3], { method: 'PUT', url: current.url + '/finish', body: { reason: 'stopped' } });
+  observe('South', 2);
+  await eventually(() => signals.length === 5);
+  assert.notEqual(signals[4].url, current.url);
   await service.dispose();
-  assert.equal(signals[4].url, origin + '/api/now-playing/' + signals[3].body.playbackId);
+  assert.deepEqual(signals[5], { method: 'PUT', url: signals[4].url + '/finish', body: { reason: 'stopped' } });
   assert.equal(savedScrobbles, 0);
 });
 
 test('now-playing retries a temporary failure and refreshes the same playback ID', async t => {
   const calls = [];
   const reporter = new NowPlayingReporter(async (url, request) => {
-    calls.push([url, request.method, request.body && JSON.parse(request.body).playbackId]);
+    calls.push([url, request.method, JSON.parse(request.body)]);
     return new Response(null, { status: calls.length === 1 ? 503 : 204 });
   }, 60, 20);
   t.after(() => reporter.dispose());
   reporter.configure({ url: origin, token });
-  reporter.observe(playingTrack('North'));
+  reporter.observe({ id: 'retry-id', metadata: { startedAt: new Date(epoch).toISOString(),
+    observations: [{ method: 'windows-gsmtc', data: { title: 'North', artist: 'Artist' } }] } });
   await eventually(() => calls.length >= 3);
   assert.deepEqual(calls[0], calls[1]);
   assert.deepEqual(calls[1], calls[2]);
   reporter.observe(undefined);
-  await eventually(() => calls.some(([, method]) => method === 'DELETE'));
-  assert.ok(calls.some(([url, method]) => method === 'DELETE' && url.endsWith('/' + calls[0][2])));
+  await eventually(() => calls.some(([url]) => url.endsWith('/finish')));
+  assert.deepEqual(calls.at(-1), [calls[0][0] + '/finish', 'PUT', { reason: 'stopped' }]);
 });
 
 test('now-playing prepares release metadata and uploads artwork before a track qualifies', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sonarelay-prepare-artwork-'));
   const bytes = await sharp({create: {width: 24, height: 17, channels: 3, background: '#7b9dbd'}}).png().toBuffer();
   const calls = [];
-  let scrobbles = 0;
+  const scrobbles = [];
+  const clientInfo = { name: 'SonaRelay', version: '1.4.0-beta.test' };
   const reporter = new NowPlayingReporter(async (url, request) => {
     calls.push({ url, method: request.method, body: request.body });
-    if (url.endsWith('/now-playing')) return Response.json({ artwork: { action: JSON.parse(request.body).artwork ? 'upload' : 'none' } });
+    if (url.endsWith('/finish')) return new Response(null, { status: 204 });
+    if (!url.endsWith('/artwork')) return Response.json({ artwork: { action: JSON.parse(request.body).music.artwork ? 'upload' : 'none' } });
     return new Response(null, { status: 200 });
   });
-  const service = new ScrobblerService(join(dir, 'queue.json'), crypto, () => {}, async () => {
-    scrobbles++;
-    return accepted();
-  }, reporter);
+  const service = new ScrobblerService(join(dir, 'queue.json'), crypto, () => {}, async (url, request) => {
+    scrobbles.push(creditRequest(url, request));
+    return accepted(201, 'reuse');
+  }, reporter, clientInfo);
   t.after(async () => { await service.dispose(); await rm(dir, { recursive: true, force: true }); });
   await service.configure({ url: origin, enabled: true, token });
-  const playback = { ...playingTrack('North'), albumArtist: 'Echo', trackNumber: 2, albumTrackCount: 8 };
+  const gsmtc = {
+    SourceAppUserModelId: 'browser.exe',
+    MediaProperties: { Title: 'North', Artist: 'Artist', AlbumTitle: '', AlbumArtist: 'Echo', TrackNumber: 2, AlbumTrackCount: 8,
+      Subtitle: 'Second line', Genres: ['Rock'], Thumbnail: { Present: true, ContentType: 'image/png' } },
+    PlaybackInfo: { IsShuffleActive: false, AutoRepeatMode: 'None', Controls: { IsPlayEnabled: false, IsPauseEnabled: true } },
+    TimelineProperties: { StartTime: 0, EndTime: 100, MinSeekTime: 0, MaxSeekTime: 100, Position: 0,
+      LastUpdatedTime: new Date(epoch).toISOString() },
+  };
+  const playback = { ...playingTrack('North'), sourceId: 'browser.exe', playbackType: 'Music', album: '',
+    albumArtist: 'Echo', trackNumber: 2, albumTrackCount: 8, gsmtc };
+  playback.trackId = JSON.stringify([playback.sourceId, playback.artist, playback.title, playback.album]);
   const artwork = 'data:image/png;base64,' + bytes.toString('base64');
-  service.consume({ playback, artwork, updatedAt: epoch, error: '' }, 0);
+  service.consume({ playback, artwork: null, updatedAt: epoch, error: '' }, 0);
   await eventually(() => calls.length === 1);
-  const initial = JSON.parse(calls[0].body);
+  const initial = JSON.parse(calls[0].body).music;
   assert.equal(initial.artwork, undefined);
-  service.consume({ playback: { ...playback, position: 1 }, artwork, updatedAt: epoch + 1000, error: '' }, 1000);
-  await eventually(() => calls.length === 3);
-  const observation = JSON.parse(calls[1].body);
-  assert.equal(observation.playbackId, initial.playbackId);
+  assert.deepEqual(initial.client, clientInfo);
+  assert.deepEqual(initial.observations[0].data.gsmtc, gsmtc);
+  const enrichedGsmtc = { ...gsmtc, MediaProperties: { ...gsmtc.MediaProperties, AlbumTitle: 'Album' } };
+  const enriched = { ...playback, album: 'Album', gsmtc: enrichedGsmtc };
+  enriched.trackId = JSON.stringify([enriched.sourceId, enriched.artist, enriched.title, enriched.album]);
+  service.consume({ playback: { ...enriched, position: 1 }, artwork, updatedAt: epoch + 1000, error: '' }, 1000);
+  await eventually(() => calls.length === 2);
+  assert.equal(calls[1].url, calls[0].url);
+  service.consume({ playback: { ...enriched, position: 2 }, artwork, updatedAt: epoch + 2000, error: '' }, 2000);
+  await eventually(() => calls.length === 4);
+  const observation = JSON.parse(calls[2].body).music;
+  assert.equal(calls[2].url, calls[0].url);
+  assert.equal(observation.startedAt, initial.startedAt);
   assert.deepEqual(observation.artwork, { pHash: '0000000000000000', pHashVersion: 1, width: 24, height: 17 });
   assert.equal(observation.artworkSha256, createHash('sha256').update(bytes).digest('hex'));
-  assert.equal(observation.AlbumTitle, 'Album');
-  assert.equal(observation.AlbumArtist, 'Echo');
-  assert.equal(observation.TrackNumber, 2);
-  assert.equal(observation.AlbumTrackCount, 8);
-  assert.equal(calls[2].url, origin + '/api/now-playing/' + observation.playbackId + '/artwork');
-  assert.equal(calls[2].method, 'PUT');
-  assert.deepEqual(Buffer.from(calls[2].body), bytes);
-  assert.equal(scrobbles, 0);
+  assert.equal(observation.AlbumTitle, undefined);
+  assert.equal(observation.observations[0].data.gsmtc.MediaProperties.AlbumTitle, 'Album');
+  assert.equal(observation.observations[0].data.gsmtc.MediaProperties.AlbumArtist, 'Echo');
+  assert.equal(observation.observations[0].data.gsmtc.MediaProperties.TrackNumber, 2);
+  assert.equal(observation.observations[0].data.gsmtc.MediaProperties.AlbumTrackCount, 8);
+  assert.equal(calls[3].url, calls[0].url + '/artwork');
+  assert.equal(calls[3].method, 'PUT');
+  assert.deepEqual(Buffer.from(calls[3].body), bytes);
+  assert.equal(scrobbles.length, 0);
+  assert.equal(observation.observations[0].method, 'windows-gsmtc');
+  assert.equal(observation.observations[0].data.gsmtc.SourceAppUserModelId, 'browser.exe');
+  assert.equal(observation.observations[0].data.gsmtc.TimelineProperties.Position, 0);
+  assert.equal(observation.service, undefined);
+  for (let position = 3; position <= 50; position++) {
+    const timeline = { ...gsmtc.TimelineProperties, Position: position, LastUpdatedTime: new Date(epoch + position * 1000).toISOString() };
+    service.consume({ playback: { ...enriched, position, gsmtc: { ...enrichedGsmtc, TimelineProperties: timeline } },
+      artwork, updatedAt: epoch + position * 1000, error: '' }, position * 1000);
+  }
+  await eventually(() => scrobbles.length === 1 && service.snapshot().pending === 0);
+  assert.equal(calls[0].url, origin + playbackPath(scrobbles[0].playbackId));
+  assert.equal(scrobbles[0].music.startedAt, initial.startedAt);
+  assert.deepEqual(scrobbles[0].music.client, clientInfo);
+  assert.deepEqual(scrobbles[0].music.observations[0].data.gsmtc, enrichedGsmtc);
+  assert.equal(calls.filter(call => call.url === calls[0].url).length, 3);
 });
 
 test('does not submit the previous album cover even if GSMTC keeps repeating it', async t => {
@@ -337,18 +426,17 @@ test('does not submit the previous album cover even if GSMTC keeps repeating it'
   const uploads = [];
   const posts = [];
   const reporter = new NowPlayingReporter(async (url, request) => {
-    if (request.method === 'DELETE') return new Response(null, { status: 204 });
-    if (url.endsWith('/now-playing')) {
-      const body = JSON.parse(request.body);
-      announcements.push(body);
+    if (url.endsWith('/finish')) return new Response(null, { status: 204 });
+    if (!url.endsWith('/artwork')) {
+      const body = JSON.parse(request.body).music;
+      announcements.push({ url, body });
       return Response.json({ artwork: { action: body.artwork ? 'upload' : 'none' } });
     }
     uploads.push(Buffer.from(request.body));
     return new Response(null, { status: 200 });
   });
-  const client = new ScrobblerService(join(dir, 'queue.json'), crypto, () => {}, async (_url, request) => {
-    assert.equal(request.method, 'POST');
-    posts.push(JSON.parse(request.body));
+  const client = new ScrobblerService(join(dir, 'queue.json'), crypto, () => {}, async (url, request) => {
+    posts.push(creditRequest(url, request));
     return accepted();
   }, reporter);
   t.after(async () => { await client.dispose(); await rm(dir, { recursive: true, force: true }); });
@@ -364,20 +452,21 @@ test('does not submit the previous album cover even if GSMTC keeps repeating it'
   for (let position = 0; position <= 20; position++) {
     observe('New track', 'New album', position, 2000 + position * 1000, previous);
   }
-  await eventually(() => posts.length === 1 && announcements.some(event => event.Title === 'New track'));
-  assert.equal(posts[0].AlbumTitle, 'New album');
-  assert.equal(posts[0].artwork, undefined);
-  const initial = announcements.find(event => event.Title === 'New track');
-  assert.equal(initial.artwork, undefined);
+  const newTrack = event => event.body.observations[0].data.title === 'New track';
+  await eventually(() => posts.length === 1 && announcements.some(newTrack));
+  assert.equal(posts[0].music.observations[0].data.album, 'New album');
+  assert.equal(posts[0].music.artwork, undefined);
+  const initial = announcements.find(newTrack);
+  assert.equal(initial.body.artwork, undefined);
   observe('New track', 'New album', 21, 23000, transient);
   observe('New track', 'New album', 22, 24000, correct);
   await wait(30);
   assert.equal(uploads.length, 1);
-  assert.deepEqual(announcements.filter(event => event.Title === 'New track'), [initial]);
+  assert.deepEqual(announcements.filter(newTrack), [initial]);
   observe('New track', 'New album', 23, 25000, correct);
   await eventually(() => uploads.length === 2);
   assert.deepEqual(uploads[1], correct);
-  assert.equal(announcements.filter(event => event.Title === 'New track').at(-1).playbackId, initial.playbackId);
+  assert.equal(announcements.filter(newTrack).at(-1).url, initial.url);
   observe('New track', 'New album', 24, 26000, transient);
   observe('New track', 'New album', 25, 27000, transient);
   await eventually(() => uploads.length === 3);
