@@ -8,7 +8,7 @@ import { mediaCorsHeaders } from './cors';
 import { playbackLog } from '../runtime/playback-log';
 export class LiveServer extends EventEmitter {
  private server?:http.Server;
- private clients=new Set<()=>void>();
+ private clients=new Set<(reason:string)=>void>();
  requests=0;
  encodedBytes=0;
  get connections(){return this.clients.size;}
@@ -25,26 +25,29 @@ export class LiveServer extends EventEmitter {
    response.useChunkedEncodingByDefault=encoding==='mp3';
    response.writeHead(200,{'Content-Type':encoding==='mp3'?'audio/mpeg':'audio/flac','Accept-Ranges':'none','Cache-Control':'no-store',Connection:'close','transferMode.dlna.org':'Streaming','contentFeatures.dlna.org':'DLNA.ORG_OP=00;DLNA.ORG_CI=0'});
    if(request.method==='HEAD'){response.end();return;}
-   this.requests++;
+   const streamRequest=++this.requests;
    const encoder=audioEncoder(engine.format,encoding);let closed=false,stderr='',queueLevel=0;
    const bytesPerSecond=engine.format.sampleRate*4;
-   const close=()=>{
+   let blockedAt: number | undefined;
+   let reportedBackpressure=false;
+   const close=(reason:string)=>{
     if(closed)return;closed=true;engine.off('pcm',write);this.clients.delete(close);
+    playbackLog('relay.httpClosed',{encoding,request:streamRequest,reason,
+     blockedMs:blockedAt===undefined?undefined:Math.round(performance.now()-blockedAt)});
     clearInterval(check);encoder.stdout.unpipe(response);encoder.stdin.destroy();encoder.kill();response.destroy();
    };
-   const fail=(message:string)=>{
+   const fail=(message:string,reason:string)=>{
     playbackLog('relay.httpStreamError',{
      encoding, request:streamRequest, encoderInputBytes:encoder.stdin.writableLength,
      encoderOutputBytes:encoder.stdout.readableLength, httpPendingBytes:response.writableLength,
      socketPendingBytes:response.socket?.writableLength,
     });
-    this.emit('client-error',message);close();
+    this.emit('client-error',message);close(reason);
    };
-   const streamRequest=this.requests;
    const write=(pcm:Buffer)=>{
     if(closed)return;
     const queued=encoder.stdin.writableLength;
-    if(queued>bytesPerSecond*2){fail(runtimeMessage('runtime126'));return;}
+    if(queued>bytesPerSecond*2){fail(runtimeMessage('runtime126'),'encoder-input-overflow');return;}
     encoder.stdin.write(pcm);
     const pending=encoder.stdin.writableLength;
     const level=Math.floor(pending/(bytesPerSecond/2));
@@ -54,15 +57,32 @@ export class LiveServer extends EventEmitter {
     });
     queueLevel=level;
    };
-   encoder.on('error',error=>fail(`FFmpeg: ${error.message}`));
-   encoder.stdin.on('error',error=>{if(!closed)fail(`FFmpeg stdin: ${error.message}`);});
-   encoder.stdout.on('error',error=>{if(!closed)fail(`FFmpeg stdout: ${error.message}`);});
+   encoder.on('error',error=>{if(!closed)fail(`FFmpeg: ${error.message}`,'encoder-error');});
+   encoder.stdin.on('error',error=>{if(!closed)fail(`FFmpeg stdin: ${error.message}`,'encoder-stdin-error');});
+   encoder.stdout.on('error',error=>{if(!closed)fail(`FFmpeg stdout: ${error.message}`,'encoder-stdout-error');});
    encoder.stderr.on('data',data=>{stderr=(stderr+data.toString()).slice(-2000);});
-   encoder.on('exit',code=>{if(!closed)fail(runtimeMessage('runtime127', {p0: code, p1: stderr}));});
+   encoder.on('exit',code=>{if(!closed)fail(runtimeMessage('runtime127', {p0: code, p1: stderr}),'encoder-exit');});
    encoder.stdout.on('data',(data:Buffer)=>{this.encodedBytes+=data.length;});
    encoder.stdout.pipe(response);
-   const check=setInterval(()=>{if(response.writableLength>1024*1024)fail(runtimeMessage('runtime128'));},1000);
-   response.on('close',close);response.on('error',close);
+   // Observe after pipe's data listener has called response.write().
+   encoder.stdout.on('data',()=>{
+    if(closed||blockedAt!==undefined||!response.writableNeedDrain)return;
+    blockedAt=performance.now();
+    if(!reportedBackpressure)playbackLog('relay.httpBackpressure',{
+     encoding,request:streamRequest,httpPendingBytes:response.writableLength,
+     socketPendingBytes:response.socket?.writableLength,
+    });
+   });
+   response.on('drain',()=>{
+    if(blockedAt===undefined)return;
+    if(!reportedBackpressure)playbackLog('relay.httpDrain',{
+     encoding,request:streamRequest,blockedMs:Math.round(performance.now()-blockedAt),
+    });
+    reportedBackpressure=true;blockedAt=undefined;
+   });
+   const check=setInterval(()=>{if(response.writableLength>1024*1024)fail(runtimeMessage('runtime128'),'http-output-overflow');},1000);
+   response.on('close',()=>close('response-close'));
+   response.on('error',()=>close('response-error'));
    this.clients.add(close);engine.on('pcm',write);
    const initial=engine.snapshot();if(initial.length)write(initial);
   });
@@ -72,7 +92,7 @@ export class LiveServer extends EventEmitter {
   const info=server.address();if(!info||typeof info==='string')throw new Error(runtimeMessage('runtime129'));
   return `http://${address}:${info.port}/${token}.${encoding}`;
  }
- disconnect(){for(const close of [...this.clients])close();}
+ disconnect(){for(const close of [...this.clients])close('server-disconnect');}
  async close(){
   this.disconnect();
   const server=this.server;this.server=undefined;

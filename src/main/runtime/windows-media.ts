@@ -51,10 +51,10 @@ class LoopbackSource implements AudioSource {
       }, 8000);
       const stderr = createInterface({ input: child.stderr });
       stderr.on('line', (line: string) => {
-        const sample = /^PCM_STATS (\S+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)$/.exec(line);
+        const sample = /^PCM_STATS (\S+)((?: \d+){9})$/.exec(line);
         if (!sample) { diagnostic = (diagnostic + '\n' + line).slice(-1000); return; }
-        const [bytes, totalBytes, packets, maxPacketBytes, gapMs, drainMs] = sample.slice(2).map(Number);
-        playbackLog('capture.nativePcm', { pid: this.pid, nativeTime: sample[1], bytes, totalBytes, packets, maxPacketBytes, gapMs, drainMs });
+        const [bytes, totalBytes, packets, maxPacketBytes, gapMs, drainMs, captureMs, stdoutMs] = sample[2].trim().split(' ').map(Number);
+        playbackLog('capture.nativePcm', { pid: this.pid, nativeTime: sample[1], bytes, totalBytes, packets, maxPacketBytes, gapMs, drainMs, captureMs, stdoutMs });
       });
       child.once('error', error => {
         clearTimeout(timeout);

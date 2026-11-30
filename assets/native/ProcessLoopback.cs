@@ -132,6 +132,7 @@ public static class ProcessLoopback {
                         while (!stop.IsCompleted && !process.HasExited) {
                             if (!ready.WaitOne(100)) continue;
                             long started = clock.ElapsedMilliseconds;
+                            long startedTicks = clock.ElapsedTicks, stdoutTicks = 0;
                             long batchBytes = 0;
                             int packets = 0, maxPacketBytes = 0;
                             uint available;
@@ -150,12 +151,16 @@ public static class ProcessLoopback {
                                         int count = Math.Min(length - offset, buffer.Length);
                                         if ((flags & 2) != 0) Array.Clear(buffer, 0, count);
                                         else Marshal.Copy(IntPtr.Add(data, offset), buffer, 0, count);
+                                        long writeStarted = clock.ElapsedTicks;
                                         output.Write(buffer, 0, count);
+                                        stdoutTicks += clock.ElapsedTicks - writeStarted;
                                     }
                                 } finally { capture.ReleaseBuffer(frames); }
                                 capture.GetNextPacketSize(out available);
                             }
+                            long flushStarted = clock.ElapsedTicks;
                             output.Flush();
+                            stdoutTicks += clock.ElapsedTicks - flushStarted;
                             if (batchBytes == 0) continue;
                             long gap = previousBatch < 0 ? 0 : started - previousBatch;
                             long writeMs = clock.ElapsedMilliseconds - started;
@@ -163,8 +168,10 @@ public static class ProcessLoopback {
                             totalBytes += batchBytes;
                             if (started - lastReport >= 10000 || gap >= 250 || batchBytes >= 17640 || writeMs >= 100) {
                                 lastReport = started;
-                                Console.Error.WriteLine("PCM_STATS {0:o} {1} {2} {3} {4} {5} {6}",
-                                    DateTime.UtcNow, batchBytes, totalBytes, packets, maxPacketBytes, gap, writeMs);
+                                long stdoutMs = stdoutTicks * 1000 / Stopwatch.Frequency;
+                                long captureMs = (clock.ElapsedTicks - startedTicks - stdoutTicks) * 1000 / Stopwatch.Frequency;
+                                Console.Error.WriteLine("PCM_STATS {0:o} {1} {2} {3} {4} {5} {6} {7} {8}",
+                                    DateTime.UtcNow, batchBytes, totalBytes, packets, maxPacketBytes, gap, writeMs, captureMs, stdoutMs);
                             }
                         }
                     } finally { client.Stop(); }
