@@ -42,11 +42,20 @@ class LoopbackSource implements AudioSource {
       let tail: Buffer = Buffer.alloc(0);
       let diagnostic = '';
       let received = false;
+      let lastReadAt: number | undefined;
+      let lastReadReport = -Infinity;
+      let totalBytes = 0;
       const timeout = setTimeout(() => {
         playbackLog('capture.noPcm', { pid: this.pid });
         reject(new Error('monitor.noPcm'));
       }, 8000);
-      child.stderr.setEncoding('utf8').on('data', (message: string) => { diagnostic = (diagnostic + message).slice(-1000); });
+      const stderr = createInterface({ input: child.stderr });
+      stderr.on('line', (line: string) => {
+        const sample = /^PCM_STATS (\S+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)$/.exec(line);
+        if (!sample) { diagnostic = (diagnostic + '\n' + line).slice(-1000); return; }
+        const [bytes, totalBytes, packets, maxPacketBytes, gapMs, drainMs] = sample.slice(2).map(Number);
+        playbackLog('capture.nativePcm', { pid: this.pid, nativeTime: sample[1], bytes, totalBytes, packets, maxPacketBytes, gapMs, drainMs });
+      });
       child.once('error', error => {
         clearTimeout(timeout);
         playbackLog('capture.error', { pid: this.pid, error: playbackError(error) });
@@ -59,6 +68,15 @@ class LoopbackSource implements AudioSource {
         reject(new Error('monitor.captureFailed'));
       });
       child.stdout.on('data', (chunk: Buffer) => {
+        const now = performance.now();
+        const gapMs = lastReadAt === undefined ? 0 : Math.round(now - lastReadAt);
+        lastReadAt = now;
+        const offset = totalBytes;
+        totalBytes += chunk.length;
+        if (now - lastReadReport >= 10000 || gapMs >= 250 || chunk.length >= 17640) {
+          lastReadReport = now;
+          playbackLog('capture.electronPcm', { pid: this.pid, offset, bytes: chunk.length, totalBytes, gapMs });
+        }
         const data = tail.length ? Buffer.concat([tail, chunk]) : chunk;
         const length = data.length - data.length % 4;
         tail = Buffer.from(data.subarray(length));

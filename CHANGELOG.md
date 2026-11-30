@@ -2,6 +2,11 @@
 
 Versions follow Semantic Versioning. Stable releases use `x.y.z`; beta releases use `x.y.z-beta.N`.
 
+## [1.4.0-beta.17] - 2026-11-30
+
+- Log PCM timing and byte counts in the Windows capture helper and Electron, plus FFmpeg input queue depth.
+- Clear the previous HTTP stream error after audio resumes and receiver playback is confirmed.
+
 ## [1.4.0-beta.16] - 2026-11-30
 
 - Restore interrupted HTTP audio streams automatically without restarting Windows audio capture.

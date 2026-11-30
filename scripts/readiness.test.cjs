@@ -36,6 +36,21 @@ test('Cast PLAYING is insufficient until its media clock confirms progress',asyn
  live.controller.transport=async()=>({CurrentTransportState:'PLAYING',PlaybackReady:true});await live.checkPlayback();assert.equal(live.state.playbackReady,true);
 });
 
+test('a replacement HTTP stream clears a startup error only after producing audio',async()=>{
+ const live=session();
+ live.server={connections:1,requests:2,encodedBytes:0};
+ live.controller={transport:async()=>({CurrentTransportState:'PLAYING'})};
+ live.encodedBytesAtHttpError=0;
+ live.state.error='encoder queue overflow';
+ await live.checkPlayback();
+ assert.equal(live.state.playbackReady,false);
+ assert.equal(live.state.error,'encoder queue overflow');
+ live.server.encodedBytes=4096;
+ await live.checkPlayback();
+ assert.equal(live.state.playbackReady,true);
+ assert.equal(live.state.error,'');
+});
+
 test('starting a stream reads but never resets the volume chosen before playback',async()=>{
  for(const airplay of [false,true]){
   const live=session(),calls=[];live.connected=false;live.volumeSupported=true;live.engine={bytes:4};

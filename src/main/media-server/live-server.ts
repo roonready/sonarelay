@@ -26,23 +26,33 @@ export class LiveServer extends EventEmitter {
    response.writeHead(200,{'Content-Type':encoding==='mp3'?'audio/mpeg':'audio/flac','Accept-Ranges':'none','Cache-Control':'no-store',Connection:'close','transferMode.dlna.org':'Streaming','contentFeatures.dlna.org':'DLNA.ORG_OP=00;DLNA.ORG_CI=0'});
    if(request.method==='HEAD'){response.end();return;}
    this.requests++;
-   const encoder=audioEncoder(engine.format,encoding);let closed=false,stderr='';
+   const encoder=audioEncoder(engine.format,encoding);let closed=false,stderr='',queueLevel=0;
+   const bytesPerSecond=engine.format.sampleRate*4;
    const close=()=>{
     if(closed)return;closed=true;engine.off('pcm',write);this.clients.delete(close);
     clearInterval(check);encoder.stdout.unpipe(response);encoder.stdin.destroy();encoder.kill();response.destroy();
    };
    const fail=(message:string)=>{
     playbackLog('relay.httpStreamError',{
-     encoding, encoderInputBytes:encoder.stdin.writableLength,
+     encoding, request:streamRequest, encoderInputBytes:encoder.stdin.writableLength,
      encoderOutputBytes:encoder.stdout.readableLength, httpPendingBytes:response.writableLength,
      socketPendingBytes:response.socket?.writableLength,
     });
     this.emit('client-error',message);close();
    };
+   const streamRequest=this.requests;
    const write=(pcm:Buffer)=>{
     if(closed)return;
-    if(encoder.stdin.writableLength>engine.format.sampleRate*4*2){fail(runtimeMessage('runtime126'));return;}
+    const queued=encoder.stdin.writableLength;
+    if(queued>bytesPerSecond*2){fail(runtimeMessage('runtime126'));return;}
     encoder.stdin.write(pcm);
+    const pending=encoder.stdin.writableLength;
+    const level=Math.floor(pending/(bytesPerSecond/2));
+    if(level>queueLevel)playbackLog('relay.encoderQueue',{
+     encoding,request:streamRequest,pcmBytes:pcm.length,encoderInputBytes:pending,
+     queueMs:Math.round(pending*1000/bytesPerSecond),encodedBytes:this.encodedBytes,
+    });
+    queueLevel=level;
    };
    encoder.on('error',error=>fail(`FFmpeg: ${error.message}`));
    encoder.stdin.on('error',error=>{if(!closed)fail(`FFmpeg stdin: ${error.message}`);});

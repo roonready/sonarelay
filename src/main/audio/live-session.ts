@@ -32,6 +32,7 @@ export class LiveSession extends EventEmitter {
  private lastLogAt=0;
  private recovery?: { attempts: number; deadline: number };
  private recoveryTask?: Promise<void>;
+ private encodedBytesAtHttpError?: number;
  private async checkPlayback(){
   if(!this.awaitingPlayback||!this.connected||this.commandBusy||this.checkingPlayback||this.state.playbackReady)return;
   const id=this.state.sessionId,revision=this.playbackRevision,controller=this.controller,output=this.airplay;
@@ -45,12 +46,17 @@ export class LiveSession extends EventEmitter {
     const info=await controller.transport();
     if(!this.state.active||this.state.sessionId!==id||this.commandBusy||revision!==this.playbackRevision)return;
     const status=String(info.CurrentTransportState??runtimeMessage('runtime026'));
-    this.state.playbackReady=status==='PLAYING'&&info.PlaybackReady!==false&&(this.server?.connections??0)>0;
+    const streamResumed=this.encodedBytesAtHttpError===undefined||
+     (this.server?.encodedBytes??0)>this.encodedBytesAtHttpError;
+    this.state.playbackReady=status==='PLAYING'&&info.PlaybackReady!==false&&(this.server?.connections??0)>0&&streamResumed;
     if(!this.recovery||this.state.playbackReady)this.state.status=status;
    }
    if(this.state.playbackReady){
     this.awaitingPlayback=false;
-    if(this.recovery){this.recovery=undefined;this.state.error='';playbackLog('relay.recovered',{sessionId:id});}
+    if(this.recovery||this.encodedBytesAtHttpError!==undefined){
+     this.recovery=undefined;this.encodedBytesAtHttpError=undefined;this.state.error='';
+     playbackLog('relay.recovered',{sessionId:id});
+    }
    }
    if(this.state.active&&this.state.sessionId===id)this.publish();
   }catch{/* Retry readiness; a failed status query is not a Play acknowledgement. */}
@@ -125,7 +131,14 @@ export class LiveSession extends EventEmitter {
    await engine.start();
    if(this.airplay){const output=this.airplay;output.on('failure',message=>{if(this.airplay===output)void this.fail(message);});await output.prepare(engine,this.streamTitle);}
    else this.url=await server.start(address,device.ip,engine,encoding==='alac'?'flac':encoding);
-   server.on('client-error',message=>{this.state.error=message;this.publish();});
+   server.on('client-error',message=>{
+    this.encodedBytesAtHttpError=server.encodedBytes;
+    if(this.state.playbackReady){
+     this.playbackRevision++;this.state.playbackReady=false;this.awaitingPlayback=true;
+     this.state.status=runtimeMessage('relay.reconnecting');
+    }
+    this.state.error=message;this.publish();
+   });
    server.on('server-error',message=>{void this.fail(message);});
    this.lastInput=Date.now();
    this.timer=setInterval(()=>{
@@ -220,7 +233,7 @@ export class LiveSession extends EventEmitter {
  }
  async stop(){
   if(this.timer)clearInterval(this.timer);this.timer=undefined;
-  this.playbackRevision++;this.awaitingPlayback=false;this.recovery=undefined;this.state.error='';
+  this.playbackRevision++;this.awaitingPlayback=false;this.recovery=undefined;this.encodedBytesAtHttpError=undefined;this.state.error='';
   this.state.active=false;this.state.playbackReady=false;this.state.connected=false;this.connected=false;
   const controller=this.controller,server=this.server,engine=this.engine,airplay=this.airplay;this.airplay=undefined;
   this.controller=undefined;this.server=undefined;this.engine=undefined;this.source=undefined;

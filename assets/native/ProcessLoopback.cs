@@ -127,8 +127,13 @@ public static class ProcessLoopback {
                     client.Start();
                     try {
                         var buffer = new byte[65536];
+                        var clock = Stopwatch.StartNew();
+                        long previousBatch = -1, lastReport = -10000, totalBytes = 0;
                         while (!stop.IsCompleted && !process.HasExited) {
                             if (!ready.WaitOne(100)) continue;
+                            long started = clock.ElapsedMilliseconds;
+                            long batchBytes = 0;
+                            int packets = 0, maxPacketBytes = 0;
                             uint available;
                             capture.GetNextPacketSize(out available);
                             while (available != 0) {
@@ -138,6 +143,9 @@ public static class ProcessLoopback {
                                 capture.GetBuffer(out data, out frames, out flags, out position, out time);
                                 try {
                                     int length = checked((int)frames * 4);
+                                    batchBytes += length;
+                                    packets++;
+                                    maxPacketBytes = Math.Max(maxPacketBytes, length);
                                     for (int offset = 0; offset < length; offset += buffer.Length) {
                                         int count = Math.Min(length - offset, buffer.Length);
                                         if ((flags & 2) != 0) Array.Clear(buffer, 0, count);
@@ -148,6 +156,16 @@ public static class ProcessLoopback {
                                 capture.GetNextPacketSize(out available);
                             }
                             output.Flush();
+                            if (batchBytes == 0) continue;
+                            long gap = previousBatch < 0 ? 0 : started - previousBatch;
+                            long writeMs = clock.ElapsedMilliseconds - started;
+                            previousBatch = started;
+                            totalBytes += batchBytes;
+                            if (started - lastReport >= 10000 || gap >= 250 || batchBytes >= 17640 || writeMs >= 100) {
+                                lastReport = started;
+                                Console.Error.WriteLine("PCM_STATS {0:o} {1} {2} {3} {4} {5} {6}",
+                                    DateTime.UtcNow, batchBytes, totalBytes, packets, maxPacketBytes, gap, writeMs);
+                            }
                         }
                     } finally { client.Stop(); }
                 } finally { Marshal.ReleaseComObject(service); }
