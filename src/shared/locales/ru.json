@@ -1,4 +1,6 @@
 {
+  "relay.reconnecting": "Восстанавливаю связь с ресивером…",
+  "relay.reconnectFailed": "Не удалось восстановить аудиопоток после двух попыток.",
   "scrobbler.brand": "Audio Scrobbler",
   "scrobbler.enabled": "Отправлять скробблы",
   "scrobbler.url": "Адрес API",

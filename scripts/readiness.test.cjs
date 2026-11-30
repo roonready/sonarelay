@@ -65,3 +65,53 @@ test('receivers without volume control keep their external volume handling',asyn
  live.controller={setUri:async()=>{},play:async()=>{played=true;},volume:async()=>{throw Error('Must not query unsupported volume');}};
  await live.connect('test');assert.equal(played,true);assert.equal(live.state.volume,null);
 });
+
+test('HTTP recovery waits for a new stream and limits receiver restarts to two', async()=>{
+ const live=session(),calls=[];
+ live.state.playbackReady=true;live.awaitingPlayback=false;
+ live.server={requests:1,connections:0,disconnect:()=>calls.push('disconnect'),close:async()=>{}};
+ live.controller={stop:async()=>calls.push('stop'),setUri:async()=>calls.push('uri'),
+  play:async()=>calls.push('play'),transport:async()=>({CurrentTransportState:'PLAYING'})};
+ live.recoverHttp(1000);
+ assert.equal(live.state.playbackReady,false);
+ assert.deepEqual(calls,[]);
+ live.recoverHttp(3000);
+ await live.recoveryTask;
+ await live.checkPlayback();
+ assert.equal(live.state.playbackReady,false);
+ assert.deepEqual(calls,['stop','disconnect','uri','play']);
+ live.server.connections=1;
+ await live.checkPlayback();
+ assert.equal(live.state.playbackReady,true);
+ assert.equal(live.recovery,undefined);
+
+ live.server.connections=0;
+ live.recoverHttp(5000);
+ live.recoverHttp(7000);
+ await live.recoveryTask;
+ live.recoverHttp(live.recovery.deadline);
+ await live.recoveryTask;
+ await new Promise(resolve=>{
+  live.on('state',state=>{if(state.error)resolve();});
+  live.recoverHttp(live.recovery.deadline);
+ });
+ assert.equal(calls.filter(call=>call==='play').length,3);
+ assert.equal(live.state.active,false);
+});
+
+test('pausing during HTTP recovery prevents the next receiver Play command',async()=>{
+ const live=session(),calls=[];
+ let finishStop;
+ live.server={requests:1,connections:0,disconnect:()=>calls.push('disconnect')};
+ live.controller={stop:()=>new Promise(resolve=>{finishStop=resolve;}),setUri:async()=>calls.push('uri'),
+  play:async()=>calls.push('play'),pause:async()=>calls.push('pause'),
+  transport:async()=>({CurrentTransportState:'PAUSED_PLAYBACK'})};
+ live.recoverHttp(1000);
+ live.recoverHttp(3000);
+ const paused=live.command('pause');
+ finishStop();
+ await paused;
+ live.recoverHttp(20000);
+ assert.deepEqual(calls,['pause']);
+ assert.equal(live.recovery,undefined);
+});

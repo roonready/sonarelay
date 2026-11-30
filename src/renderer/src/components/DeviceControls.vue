@@ -49,6 +49,7 @@ const unsubscribe=ipc.onLiveState(value=>{
  if(value.deviceId===devices.selectedId){
   receiverVolume.observe(value.deviceId,value.volume);
   if(value.active&&value.playbackReady){waitingSince.value=null;message.value='playback.ready';}
+  else if(message.value==='playback.ready')message.value='';
   if(value.error)waitingSince.value=null;
  }
 });

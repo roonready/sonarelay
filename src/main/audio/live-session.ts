@@ -30,6 +30,8 @@ export class LiveSession extends EventEmitter {
  private playbackStartedAt=0;
  private lastLogState='';
  private lastLogAt=0;
+ private recovery?: { attempts: number; deadline: number };
+ private recoveryTask?: Promise<void>;
  private async checkPlayback(){
   if(!this.awaitingPlayback||!this.connected||this.commandBusy||this.checkingPlayback||this.state.playbackReady)return;
   const id=this.state.sessionId,revision=this.playbackRevision,controller=this.controller,output=this.airplay;
@@ -42,13 +44,49 @@ export class LiveSession extends EventEmitter {
    }else if(controller){
     const info=await controller.transport();
     if(!this.state.active||this.state.sessionId!==id||this.commandBusy||revision!==this.playbackRevision)return;
-    this.state.status=String(info.CurrentTransportState??runtimeMessage('runtime026'));
-    this.state.playbackReady=this.state.status==='PLAYING'&&info.PlaybackReady!==false&&(this.server?.connections??0)>0;
+    const status=String(info.CurrentTransportState??runtimeMessage('runtime026'));
+    this.state.playbackReady=status==='PLAYING'&&info.PlaybackReady!==false&&(this.server?.connections??0)>0;
+    if(!this.recovery||this.state.playbackReady)this.state.status=status;
    }
-   if(this.state.playbackReady)this.awaitingPlayback=false;
+   if(this.state.playbackReady){
+    this.awaitingPlayback=false;
+    if(this.recovery){this.recovery=undefined;this.state.error='';playbackLog('relay.recovered',{sessionId:id});}
+   }
    if(this.state.active&&this.state.sessionId===id)this.publish();
   }catch{/* Retry readiness; a failed status query is not a Play acknowledgement. */}
   finally{this.checkingPlayback=false;}
+ }
+ private recoverHttp(now: number){
+  const {server,controller}=this;
+  if(!server||!controller||!this.connected||this.commandBusy||this.recoveryTask)return;
+  if(!this.recovery){
+   if(server.connections||!server.requests||(!this.awaitingPlayback&&!this.state.playbackReady))return;
+   this.playbackRevision++;
+   this.state.playbackReady=false;
+   this.awaitingPlayback=true;
+   this.recovery={attempts:0,deadline:now+2000};
+   this.state.status=runtimeMessage('relay.reconnecting');
+   this.state.error='';
+   playbackLog('relay.httpLost',{sessionId:this.state.sessionId});
+   return;
+  }
+  const recovery=this.recovery;
+  if(now<recovery.deadline)return;
+  if(recovery.attempts>=2){void this.fail(runtimeMessage('relay.reconnectFailed'));return;}
+  const id=this.state.sessionId,revision=++this.playbackRevision;
+  const current=()=>this.state.active&&this.state.sessionId===id&&this.playbackRevision===revision;
+  recovery.attempts++;
+  playbackLog('relay.reconnectAttempt',{sessionId:id,attempt:recovery.attempts});
+  this.recoveryTask=(async()=>{
+   try{
+    await controller.stop().catch(()=>{});
+    if(!current())return;
+    server.disconnect();
+    await controller.setUri(this.url,this.streamTitle,undefined,this.state.encoding==='mp3'?'audio/mpeg':'audio/flac');
+    if(current())await controller.play();
+   }catch(error){playbackLog('relay.reconnectError',{sessionId:id,error:playbackError(error)});}
+   finally{recovery.deadline=Date.now()+8000;}
+  })().finally(()=>{this.recoveryTask=undefined;});
  }
  state:LiveState={volume:null,sessionId:'',deviceId:'',active:false,connected:false,status:runtimeMessage('runtime027'),error:'',sampleRate:0,pcmBytes:0,encodedBytes:0,connections:0,httpRequests:0};
  constructor(private selectedAddress:()=>string){super();}
@@ -94,7 +132,8 @@ export class LiveSession extends EventEmitter {
     if(!this.state.active)return;
     if(this.selectedAddress()!==address||!interfaces().some(i=>i.address===address)){void this.fail(runtimeMessage('runtime030'));return;}
     if(Date.now()-(this.engine?.lastDataAt??this.lastInput)>8000){void this.fail(runtimeMessage('runtime031'));return;}
-    this.publish();void this.checkPlayback();
+    this.recoverHttp(Date.now());
+    if(this.state.active){this.publish();if(!this.recoveryTask)void this.checkPlayback();}
    },1000);
    this.publish();return {...this.state};
   }catch(error){playbackLog('relay.beginError',{sessionId:this.state.sessionId,error:playbackError(error)});await this.stop();throw error;}
@@ -142,9 +181,16 @@ export class LiveSession extends EventEmitter {
   if(!this.state.active||(!this.controller&&!this.airplay))throw new Error(runtimeMessage('runtime039'));
   if(this.commandBusy)throw new Error(runtimeMessage('runtime040'));
   this.commandBusy=true;
-  if(command==='play'||command==='pause'){this.playbackRevision++;this.awaitingPlayback=command==='play';}
+  if(command==='play'||command==='pause'){
+   this.playbackRevision++;this.awaitingPlayback=command==='play';this.recovery=undefined;
+  }
   try{
    if(command==='stop'){await this.stop();return {...this.state};}
+   if(this.recoveryTask){
+    const id=this.state.sessionId;
+    await this.recoveryTask;
+    if(!this.state.active||id!==this.state.sessionId)throw new Error(runtimeMessage('runtime035'));
+   }
    if(this.airplay){
     if(command==='pause'){this.state.playbackReady=false;this.airplay.pause();}
     if(command==='play'){this.state.playbackReady=false;await this.airplay.play();this.playbackStartedAt=Date.now();}
@@ -174,12 +220,13 @@ export class LiveSession extends EventEmitter {
  }
  async stop(){
   if(this.timer)clearInterval(this.timer);this.timer=undefined;
-  this.playbackRevision++;this.awaitingPlayback=false;this.state.error='';
+  this.playbackRevision++;this.awaitingPlayback=false;this.recovery=undefined;this.state.error='';
   this.state.active=false;this.state.playbackReady=false;this.state.connected=false;this.connected=false;
   const controller=this.controller,server=this.server,engine=this.engine,airplay=this.airplay;this.airplay=undefined;
   this.controller=undefined;this.server=undefined;this.engine=undefined;this.source=undefined;
   // Release HTTP and FFmpeg even if the receiver no longer answers SOAP.
   await airplay?.stop();await server?.close();await engine?.stop();
+  await this.recoveryTask;
   if(controller)await controller.stop().catch(()=>{});
   this.state.connections=0;this.state.status=runtimeMessage('runtime027');this.publish();
  }

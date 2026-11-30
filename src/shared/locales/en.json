@@ -1,4 +1,6 @@
 {
+  "relay.reconnecting": "Reconnecting to the receiver…",
+  "relay.reconnectFailed": "Could not restore the audio stream after two attempts.",
   "scrobbler.brand": "Audio Scrobbler",
   "scrobbler.enabled": "Send scrobbles",
   "scrobbler.url": "API address",

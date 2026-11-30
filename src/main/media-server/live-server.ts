@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import type { AudioEngine } from '../audio/audio-engine';
 import { audioEncoder, ffmpegPath } from '../audio/flac-encoder';
 import { mediaCorsHeaders } from './cors';
+import { playbackLog } from '../runtime/playback-log';
 export class LiveServer extends EventEmitter {
  private server?:http.Server;
  private clients=new Set<()=>void>();
@@ -30,7 +31,14 @@ export class LiveServer extends EventEmitter {
     if(closed)return;closed=true;engine.off('pcm',write);this.clients.delete(close);
     clearInterval(check);encoder.stdout.unpipe(response);encoder.stdin.destroy();encoder.kill();response.destroy();
    };
-   const fail=(message:string)=>{this.emit('client-error',message);close();};
+   const fail=(message:string)=>{
+    playbackLog('relay.httpStreamError',{
+     encoding, encoderInputBytes:encoder.stdin.writableLength,
+     encoderOutputBytes:encoder.stdout.readableLength, httpPendingBytes:response.writableLength,
+     socketPendingBytes:response.socket?.writableLength,
+    });
+    this.emit('client-error',message);close();
+   };
    const write=(pcm:Buffer)=>{
     if(closed)return;
     if(encoder.stdin.writableLength>engine.format.sampleRate*4*2){fail(runtimeMessage('runtime126'));return;}
