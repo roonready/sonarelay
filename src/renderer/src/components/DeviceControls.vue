@@ -63,7 +63,7 @@ async function routeSelection(id:string){
   await router.route(target);
   if(current!==revision||disposed)return;
   if(id===LOCAL_OUTPUT_ID || !id){
-   live.value=undefined;message.value='playback.onLocal';
+   live.value=undefined;message.value=id?'playback.onLocal':'';
   }else if(target) message.value=waitingSince.value===null?'playback.ready':'playback.waiting';
  }catch(error){if(current===revision&&!disposed){waitingSince.value=null;routeError.value=String(error);message.value='playback.retry';}}
  finally{if(current===revision&&!disposed)busy.value=false;}

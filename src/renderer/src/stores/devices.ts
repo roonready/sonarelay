@@ -7,7 +7,7 @@ import { reconcileReceiverOptions, type ReceiverOption } from '../services/recei
 export const useDevices = defineStore('devices', () => {
   const activeOutput = ref('');
   const state = ref<DiscoveryState>({ diagnostics: { replies: 0, descriptions: 0, unicastPeers: 0 }, interfaces: [], selectedAddress: '', devices: [], scanning: false, error: '', lastScan: null });
-  const selectedId = ref(LOCAL_OUTPUT_ID);
+  const selectedId = ref('');
   const receiverOptions=shallowRef<ReceiverOption[]>([]);
   let revision = 0;
   let latestDiscovery: DiscoveryState | undefined;
@@ -24,7 +24,7 @@ export const useDevices = defineStore('devices', () => {
     // expiry timestamps must not invalidate the native select's options.
     if(!value.scanning||networkChanged){
       receiverOptions.value=reconcileReceiverOptions(receiverOptions.value,devices);
-      if (outputId!==LOCAL_OUTPUT_ID && !devices.some(d => d.id === outputId)) selectedId.value = LOCAL_OUTPUT_ID;
+      if (outputId && outputId !== LOCAL_OUTPUT_ID && !devices.some(d => d.id === outputId)) selectedId.value = '';
     }
   };
   watch(activeOutput, output => {

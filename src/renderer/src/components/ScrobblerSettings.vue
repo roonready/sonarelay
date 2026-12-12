@@ -1,58 +1,62 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import type { ScrobblerState } from '../../../shared/types';
+import { scrobblerServer, scrobblerDevelopmentServer, type ScrobblerState } from '../../../shared/types';
 import { ipc } from '../services/ipc';
 
 const { t, d } = useI18n();
 const state = ref<ScrobblerState>();
-const url = ref('');
-const enabled = ref(false);
+const developerMode = ref(false);
 const username = ref('');
 const password = ref('');
+const url = computed(() => developerMode.value ? scrobblerDevelopmentServer : scrobblerServer);
+const enabled = ref(false);
+const browserCode = ref('');
+const transferWithSignIn = ref(false);
 const busy = ref(false);
 const error = ref('');
 const confirmTransfer = ref(false);
 let unsubscribe: (() => void) | undefined;
+let unsubscribeCode: (() => void) | undefined;
 let disposed = false;
 
 function fill(value: ScrobblerState) {
   state.value = value;
-  url.value = value.url;
+  developerMode.value = value.url === scrobblerDevelopmentServer;
+  password.value = '';
   enabled.value = value.enabled;
 }
 onMounted(async () => {
   unsubscribe = ipc.onScrobblerState(value => { if (!disposed) state.value = value; });
+  unsubscribeCode = ipc.onScrobblerSignInCode(code => { if (!disposed) browserCode.value = code; });
   try {
     const value = await ipc.scrobblerState();
     if (!disposed) fill(value);
   } catch { error.value = 'scrobbler.saveError'; }
 });
-onUnmounted(() => { disposed = true; unsubscribe?.(); });
+onUnmounted(() => { disposed = true; unsubscribe?.(); unsubscribeCode?.(); });
 
-async function save(transferQueue = false) {
+async function save(browserSignIn = false, transferQueue = false) {
   if (busy.value) return;
   busy.value = true;
   error.value = '';
   confirmTransfer.value = false;
   try {
     const value = await ipc.saveScrobbler({
-      url: url.value, enabled: enabled.value, transferQueue,
-      credentials: username.value || password.value ? { username: username.value, password: password.value } : undefined,
+      developerMode: developerMode.value, enabled: enabled.value, transferQueue,
+      browserSignIn: browserSignIn && !developerMode.value,
+      credentials: browserSignIn && developerMode.value ? { username: username.value, password: password.value } : undefined,
     });
-    if (!disposed) {
-      fill(value);
-      username.value = '';
-      password.value = '';
-    }
+    if (!disposed) fill(value);
   } catch (reason) {
     if (String(reason).includes('scrobbler.pendingOrigin')) {
+      transferWithSignIn.value = browserSignIn;
       confirmTransfer.value = true;
       return;
     }
-    const keys = ['invalidUrl', 'credentialsRequired', 'credentialsRejected', 'signInError'];
+    const keys = ['invalidUrl', 'credentialsRequired', 'browserRequiresHttps', 'signInError', 'signInExpired', 'signInCancelled'];
     error.value = 'scrobbler.' + (keys.find(key => String(reason).includes('scrobbler.' + key)) ?? 'saveError');
-  } finally { busy.value = false; }
+  } finally { busy.value = false; browserCode.value = ''; }
 }
 </script>
 
@@ -61,20 +65,31 @@ async function save(transferQueue = false) {
     <h2>{{ t('scrobbler.brand') }}</h2>
     <form v-if="state" @submit.prevent="save()">
       <label class="switch"><input v-model="enabled" type="checkbox"> {{ t('scrobbler.enabled') }}</label>
-      <label>{{ t('scrobbler.url') }}<input v-model.trim="url" type="url" required maxlength="2048"
-        :disabled="busy" @input="confirmTransfer = false"></label>
-      <p v-if="state.hasToken" class="session-status">{{ t('scrobbler.sessionSaved') }}</p>
-      <label>{{ t('scrobbler.username') }}<input v-model.trim="username" autocomplete="username" maxlength="64" :disabled="busy"></label>
-      <label>{{ t('scrobbler.password') }}<input v-model="password" type="password" autocomplete="current-password" maxlength="256" :disabled="busy"></label>
+      <label class="switch">
+        <input v-model="developerMode" type="checkbox" :disabled="busy" @change="confirmTransfer = false">
+        {{ t('scrobbler.developerMode') }}
+      </label>
+      <template v-if="developerMode">
+        <label>{{ t('scrobbler.localUsername') }}<input v-model.trim="username" autocomplete="username" :disabled="busy"></label>
+        <label>{{ t('scrobbler.localPassword') }}<input v-model="password" type="password" autocomplete="current-password" :disabled="busy"></label>
+      </template>
+      <p v-if="state.hasToken && state.url === url" class="session-status">{{ t('scrobbler.sessionSaved') }}</p>
+      <div v-if="browserCode" role="status">
+        <p>{{ t('scrobbler.compareCode', { code: browserCode }) }}</p>
+        <button type="button" @click="ipc.cancelScrobblerSignIn()">{{ t('scrobbler.cancelSignIn') }}</button>
+      </div>
       <div v-if="confirmTransfer" class="queue-transfer">
         <p>{{ t('scrobbler.confirmTransfer', { url }) }}</p>
         <p>{{ t('scrobbler.transferArtworkNote') }}</p>
         <div class="queue-actions">
-          <button type="button" :disabled="busy" @click="save(true)">{{ t('scrobbler.transferQueue') }}</button>
+          <button type="button" :disabled="busy" @click="save(transferWithSignIn, true)">{{ t('scrobbler.transferQueue') }}</button>
           <button type="button" @click="confirmTransfer = false">{{ t('scrobbler.cancelTransfer') }}</button>
         </div>
       </div>
-      <button v-else :disabled="busy">{{ t(username || password ? 'scrobbler.signIn' : 'scrobbler.save') }}</button>
+      <div v-else class="queue-actions">
+        <button type="button" :disabled="busy || (developerMode && (!username || !password))" @click="save(true)">{{ t(developerMode ? 'scrobbler.localSignIn' : 'scrobbler.signIn') }}</button>
+        <button :disabled="busy">{{ t('scrobbler.save') }}</button>
+      </div>
       <div class="delivery" role="status">
         <p>{{ t('scrobbler.pending', { count: state.pending }) }}</p>
         <p v-if="state.lastSent">{{ t('scrobbler.lastSent', { time: d(state.lastSent, 'time') }) }}</p>

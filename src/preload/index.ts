@@ -13,6 +13,12 @@ const api: BridgeApi = {
   getSystemLanguage:()=>ipcRenderer.invoke('app:system-language'),
   scrobblerState: () => ipcRenderer.invoke('scrobbler:get'),
   saveScrobbler: settings => ipcRenderer.invoke('scrobbler:save', settings),
+  cancelScrobblerSignIn: () => ipcRenderer.invoke('scrobbler:cancel-sign-in'),
+  onScrobblerSignInCode: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, code: string) => callback(code);
+    ipcRenderer.on('scrobbler:sign-in-code', listener);
+    return () => ipcRenderer.removeListener('scrobbler:sign-in-code', listener);
+  },
   onScrobblerState: callback => {
     const listener = (_event: Electron.IpcRendererEvent, state: ScrobblerState) => callback(state);
     ipcRenderer.on('scrobbler:state', listener);

@@ -2,6 +2,12 @@
 
 Versions follow Semantic Versioning. Stable releases use `x.y.z`; beta releases use `x.y.z-beta.N`.
 
+## [1.4.0-beta.19] - 2026-12-12
+
+- Connect Music Scrobbler through the website and confirm the pairing code in the browser.
+- Keep local password sign-in available in developer mode.
+- Add a receiver picker to device controls.
+
 ## [1.4.0-beta.18] - 2026-11-30
 
 - Measure WASAPI capture processing and stdout writes separately in the playback log.

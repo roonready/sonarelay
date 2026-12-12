@@ -1,4 +1,4 @@
-﻿require('./register-ts.cjs');const {test}=require('node:test'),assert=require('node:assert/strict');
+require('./register-ts.cjs');const {test}=require('node:test'),assert=require('node:assert/strict');
 const {reconcileReceiverOptions}=require('../src/renderer/src/services/receiver-options.ts');
 const device={id:'wiim',name:'WiiM Pro',protocol:'cast',ip:'192.168.1.21'};
 test('unchanged receiver menu keeps its array and items across heartbeat and expiry refresh',()=>{
@@ -9,11 +9,13 @@ test('receiver menu waits for completed scans and keeps the active relay output 
  const {createPinia,setActivePinia}=require('pinia');setActivePinia(createPinia());let notify,notifyLive;
  const snapshot={diagnostics:{replies:0,descriptions:0,unicastPeers:0,slimAddress:'192.168.1.14'},interfaces:[],selectedAddress:'192.168.1.14',devices:[device],scanning:false,error:'',lastScan:1};
  global.window={bridge:{getState:async()=>snapshot,onState:callback=>{notify=callback;return ()=>{};},onLiveState:callback=>{notifyLive=callback;return ()=>{};}}};
- const {useDevices}=require('../src/renderer/src/stores/devices.ts');const store=useDevices();const stop=await store.init();store.selectedId=device.id;const menu=store.receiverOptions;
+ const {useDevices}=require('../src/renderer/src/stores/devices.ts');const store=useDevices();assert.equal(store.selectedId,'');const stop=await store.init();
+ assert.equal(store.selectedId,'');assert.equal(store.receiverOptions[0].id,device.id);
+ store.selectedId=device.id;const menu=store.receiverOptions;
  notify({...snapshot,scanning:true,devices:[]});assert.equal(store.receiverOptions,menu);assert.equal(store.selectedId,device.id);
  notify({...snapshot,scanning:true,devices:[device,{...device,id:'new',protocol:'dlna'}]});assert.equal(store.receiverOptions,menu);
  notify({...snapshot,devices:[{...device,expiresAt:99999}],lastScan:2});assert.equal(store.receiverOptions,menu);assert.equal(store.selectedId,device.id);
- notify({...snapshot,devices:[],lastScan:3});assert.equal(store.receiverOptions.length,0);assert.equal(store.selectedId,'local-output');
+ notify({...snapshot,devices:[],lastScan:3});assert.equal(store.receiverOptions.length,0);assert.equal(store.selectedId,'');
  const {nextTick}=require('vue');
  notify({...snapshot,lastScan:4});
  store.selectedId=device.id;
@@ -26,7 +28,10 @@ test('receiver menu waits for completed scans and keeps the active relay output 
  await nextTick();
  notifyLive({active:false,deviceId:device.id});
  await nextTick();
- assert.equal(store.selectedId,'local-output');
+ assert.equal(store.selectedId,'');
  assert.equal(store.receiverOptions.length,0);
+ store.selectedId='local-output';
+ notify({...snapshot,devices:[],lastScan:5});
+ assert.equal(store.selectedId,'local-output');
  stop();
 });

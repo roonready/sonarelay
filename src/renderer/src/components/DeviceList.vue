@@ -14,6 +14,7 @@ const initialSearch=computed(()=>store.state.lastScan===null&&(store.state.scann
   <section class="devices" :aria-label="t('devices.outputs')">
     <label for="audio-output">{{ t('devices.receiver') }}</label>
     <select id="audio-output" v-model="store.selectedId">
+      <option value="" disabled hidden>{{ t('devices.chooseReceiver') }}</option>
       <option :value="LOCAL_OUTPUT_ID">{{ t('devices.localOption') }}</option>
       <option v-for="device in store.receiverOptions" :key="device.id" :value="device.id">
         {{ device.label }}

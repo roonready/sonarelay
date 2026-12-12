@@ -24,6 +24,8 @@ export interface BridgeApi {
   scrobblerState(): Promise<ScrobblerState>;
   saveScrobbler(settings: ScrobblerSettings): Promise<ScrobblerState>;
   onScrobblerState(callback: (state: ScrobblerState) => void): () => void;
+  onScrobblerSignInCode(callback: (code: string) => void): () => void;
+  cancelScrobblerSignIn(): Promise<void>;
   getMetadata():Promise<MusicMetadataSnapshot>;
   onMetadata(callback:(snapshot:MusicMetadataSnapshot)=>void):()=>void;
   liveBegin(deviceId:string):Promise<LiveState>;
@@ -63,10 +65,14 @@ export interface MusicPlaybackSnapshot {
    TimelineProperties: Record<string, unknown> | null;
  };
 }
+export const scrobblerServer = 'https://music.scrobbler.ru';
+export const scrobblerDevelopmentServer = 'http://localhost:5173';
+
 export interface ScrobblerSettings {
-  url: string;
-  enabled: boolean;
+  developerMode: boolean;
   credentials?: { username: string; password: string };
+  enabled: boolean;
+  browserSignIn?: boolean;
   transferQueue?: boolean;
 }
 export interface ScrobblerState {

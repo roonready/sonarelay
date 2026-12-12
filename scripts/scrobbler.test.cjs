@@ -7,6 +7,7 @@ const { mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
+const { signInWithWebsite } = require('../src/main/scrobbler/browser-sign-in.ts');
 const { ScrobblerService } = require('../src/main/scrobbler/service.ts');
 const { NowPlayingReporter } = require('../src/main/scrobbler/now-playing.ts');
 
@@ -474,4 +475,23 @@ test('does not submit the previous album cover even if GSMTC keeps repeating it'
   observe('Next track', 'New album', 0, 28000, transient);
   await eventually(() => uploads.length === 4);
   assert.deepEqual(uploads[3], transient);
+});
+
+test('opens the website and trades a private verifier for a device token', async () => {
+  let opened;
+  let code;
+  const issued = await signInWithWebsite('https://music.scrobbler.ru',
+    async address => { opened = new URL(address); }, value => { code = value; }, new AbortController().signal,
+    async (url, request) => {
+      assert.equal(url.href, 'https://music.scrobbler.ru/api/device/browser/exchange');
+      const { verifier } = JSON.parse(request.body);
+      assert.match(verifier, /^[\w-]{43}$/);
+      const challenge = createHash('sha256').update(verifier).digest('hex');
+      assert.equal(opened.pathname, '/api/device/browser/authorize');
+      assert.equal(opened.searchParams.get('challenge'), challenge);
+      assert.equal(code, challenge.slice(0, 8).toUpperCase());
+      assert.equal(opened.href.includes(verifier), false);
+      return Response.json({ token }, { status: 201 });
+    });
+  assert.equal(issued, token);
 });

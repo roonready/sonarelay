@@ -8,7 +8,8 @@ import { ArtworkConfirmation, artworkBytes, inspectArtwork } from './image';
 import type { NowPlayingReporter } from './now-playing';
 import { playbackPath, windowsMetadata, type AnnouncedPlayback, type Artwork, type ClientInfo, type PlaybackMetadata } from './playback';
 
-const defaultUrl = 'http://127.0.0.1:3000';
+import { scrobblerServer } from '../../shared/types';
+type Credentials = { username: string; password: string };
 type DeliveryError = ScrobblerState['error'];
 type Credit = { playbackId: string; music: PlaybackMetadata };
 type QueuedEvent = { eventId: string } | { playbackId: string; metadata: Record<string, unknown> } | Credit;
@@ -30,7 +31,7 @@ interface TokenStorage {
   decrypt(value: string): Promise<string>;
 }
 
-function endpoint(input: string) {
+export function endpoint(input: string) {
   let url: URL;
   try { url = new URL(input.trim()); } catch { throw new Error('scrobbler.invalidUrl'); }
   const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
@@ -45,7 +46,7 @@ function endpoint(input: string) {
 }
 
 export class ScrobblerService {
-  private saved: Saved = { url: defaultUrl, enabled: false, queue: [], lastSent: null, rejected: 0 };
+  private saved: Saved = { url: scrobblerServer, enabled: false, queue: [], lastSent: null, rejected: 0 };
   private token = '';
   private error: DeliveryError = '';
   private readonly tracker = new ListeningTracker();
@@ -118,7 +119,7 @@ export class ScrobblerService {
 
   private notify() { this.publish(this.snapshot()); }
 
-  private async signIn(url: string, credentials: NonNullable<ScrobblerSettings['credentials']>) {
+  private async signIn(url: string, credentials: Credentials) {
     if (!credentials || typeof credentials.username !== 'string' || !credentials.username.trim() ||
         credentials.username.length > 64 || typeof credentials.password !== 'string' ||
         !credentials.password || credentials.password.length > 256) {
@@ -143,7 +144,7 @@ export class ScrobblerService {
     return issued.token as string;
   }
 
-  async configure(input: ScrobblerSettings & { token?: string }) {
+  async configure(input: Pick<ScrobblerSettings, 'enabled' | 'transferQueue'> & { url: string; token?: string; credentials?: Credentials }) {
     await this.ready;
     return this.run(async () => {
       if (!this.loaded || this.stopped) throw new Error('Settings unavailable');
@@ -346,10 +347,10 @@ export class ScrobblerService {
       if (revision !== this.revision || this.stopped) return;
       const { status, sent, coverSkipped, uploadPath } = result;
       const invalid = [400, 413, 415, 422].includes(status);
-      if (sent || invalid) {
+      if (sent || invalid || status === 204) {
         await this.persist({ ...this.saved, queue: this.saved.queue.slice(1),
           lastSent: sent ? Date.now() : this.saved.lastSent,
-          rejected: sent ? this.saved.rejected : this.saved.rejected + 1 });
+          rejected: invalid ? this.saved.rejected + 1 : this.saved.rejected });
         const key = eventKey(event);
         const cover = this.covers.get(key);
         if (uploadPath && cover) cover.uploadPath = uploadPath;
