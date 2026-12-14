@@ -11,6 +11,7 @@ const api: BridgeApi = {
     ipcRenderer.on('updates:state',listener);return ()=>ipcRenderer.removeListener('updates:state',listener);
   },
   getSystemLanguage:()=>ipcRenderer.invoke('app:system-language'),
+  setSelectedService: (site, openWebsite) => ipcRenderer.invoke('scrobbler:service', site, openWebsite),
   scrobblerState: () => ipcRenderer.invoke('scrobbler:get'),
   saveScrobbler: settings => ipcRenderer.invoke('scrobbler:save', settings),
   cancelScrobblerSignIn: () => ipcRenderer.invoke('scrobbler:cancel-sign-in'),

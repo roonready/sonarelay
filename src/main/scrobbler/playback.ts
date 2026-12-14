@@ -20,9 +20,10 @@ function stableGsmtc(snapshot: MusicPlaybackSnapshot['gsmtc']) {
 }
 
 export function windowsMetadata(track: MusicPlaybackSnapshot, startedAt: string, client?: ClientInfo,
-  previous?: PlaybackMetadata): PlaybackMetadata | undefined {
+  previous?: PlaybackMetadata, selectedService = ''): PlaybackMetadata | undefined {
   if (!track.title.replace(/\0/g, '').trim() || !track.artist.replace(/\0/g, '').trim()) return;
-  const data = track.gsmtc ? { gsmtc: track.gsmtc } : {
+  const data = track.gsmtc ? { gsmtc: track.gsmtc, selectedService } : {
+    selectedService,
     sourceId: track.sourceId, title: track.title, artist: track.artist, album: track.album, albumArtist: track.albumArtist,
     trackNumber: track.trackNumber, albumTrackCount: track.albumTrackCount, playbackType: track.playbackType,
     duration: track.duration, rate: track.rate, playing: track.playing, position: track.position,
@@ -30,7 +31,7 @@ export function windowsMetadata(track: MusicPlaybackSnapshot, startedAt: string,
   const last = previous?.observations?.[0]?.data;
   const lastGsmtc = last?.gsmtc as MusicPlaybackSnapshot['gsmtc'];
   // Timeline position belongs to the observation. Sample it when descriptive metadata changes.
-  if (previous && last && (track.gsmtc
+  if (previous && last && last.selectedService === selectedService && (track.gsmtc
     ? isDeepStrictEqual(stableGsmtc(lastGsmtc), stableGsmtc(track.gsmtc))
     : isDeepStrictEqual(last, { ...data, position: last.position }))) return previous;
   return {

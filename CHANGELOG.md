@@ -2,6 +2,12 @@
 
 Versions follow Semantic Versioning. Stable releases use `x.y.z`; beta releases use `x.y.z-beta.N`.
 
+## [1.4.0-beta.20] - 2026-12-14
+
+- Choose a streaming service for the current session and open its website in your browser.
+- Include the selected service in the first playback report and update it when the selection changes.
+- Show progress during the initial receiver search and keep receivers visible during background scans.
+
 ## [1.4.0-beta.19] - 2026-12-12
 
 - Connect Music Scrobbler through the website and confirm the pairing code in the browser.

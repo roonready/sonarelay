@@ -67,7 +67,7 @@ async function save(browserSignIn = false, transferQueue = false) {
       <label class="switch"><input v-model="enabled" type="checkbox"> {{ t('scrobbler.enabled') }}</label>
       <label class="switch">
         <input v-model="developerMode" type="checkbox" :disabled="busy" @change="confirmTransfer = false">
-        {{ t('scrobbler.developerMode') }}
+        {{ t('scrobbler.developerMode') }} ({{ scrobblerDevelopmentServer }})
       </label>
       <template v-if="developerMode">
         <label>{{ t('scrobbler.localUsername') }}<input v-model.trim="username" autocomplete="username" :disabled="busy"></label>

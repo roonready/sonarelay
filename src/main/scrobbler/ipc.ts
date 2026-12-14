@@ -24,6 +24,11 @@ export function registerScrobbler(ui: WebContents) {
     pendingSignIn?.abort();
   });
 
+  ipcMain.handle('scrobbler:service', (event, site: unknown, openWebsite: unknown) => {
+    if (event.sender !== ui) throw new Error('Forbidden');
+    const selected = service.setSelectedService(site);
+    if (openWebsite === true && selected) return shell.openExternal('https://' + selected);
+  });
   ipcMain.handle('scrobbler:get', async event => {
     if (event.sender !== ui) throw new Error('Forbidden');
     await service.ready;
@@ -63,6 +68,7 @@ export function registerScrobbler(ui: WebContents) {
   return {
     consume: service.consume.bind(service),
     dispose: () => {
+      ipcMain.removeHandler('scrobbler:service');
       ipcMain.removeHandler('scrobbler:get');
       ipcMain.removeHandler('scrobbler:save');
       ipcMain.removeHandler('scrobbler:cancel-sign-in');

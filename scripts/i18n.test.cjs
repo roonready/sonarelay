@@ -64,11 +64,39 @@ test('real interface renders both languages, preserves protocol names and expose
   const app=createSSRApp(MainView).use(createPinia()).use(i18n);
   const html=await renderToString(app);
   assert.ok(html.includes(locale==='en'?'Settings':'Настройки'));
-  assert.ok(html.includes(locale==='en'?'This computer (Windows)':'Этот компьютер (Windows)'));
+  assert.ok(!html.includes('id="audio-output"'));
+  assert.ok(!html.includes('for="audio-output"'));
+  const DeviceList=require('../src/renderer/src/components/DeviceList.vue').default;
+  const {useDevices}=require('../src/renderer/src/stores/devices.ts');
+  const pinia=createPinia();
+  const store=useDevices(pinia);
+  const renderList=()=>renderToString(createSSRApp(DeviceList).use(pinia).use(i18n));
+  store.state.scanning=true;
+  assert.ok(!(await renderList()).includes('id="audio-output"'));
+  store.state.scanning=false;
+  store.state.lastScan=1;
+  const completed=await renderList();
+  assert.ok(completed.includes('id="audio-output"'));
+  assert.ok(completed.includes(locale==='en'?'This computer (Windows)':'Этот компьютер (Windows)'));
+  store.state.scanning=true;
+  assert.ok((await renderList()).includes('id="audio-output"'));
+  assert.match(html, /<\/header>\s*<select class="service"/);
+  assert.ok(html.includes(locale==='en'?'No streaming service selected':'Стриминговый сервис не выбран'));
+  assert.ok(html.includes('value="music.yandex.ru"'));
   assert.ok(html.includes('id="language"'));assert.ok(html.includes('value="en"'));assert.ok(html.includes('value="ru"'));
   for(const name of ['SonaRelay','DLNA','BluOS','Google Cast','AirPlay 2','Squeezelite'])assert.ok(html.includes(name),name);
   assert.ok(!html.includes('devices.local'));assert.ok(!html.includes('playback.onLocal'));
  }
+});
+test('a previously saved streaming service is ignored on startup',async()=>{
+ const MainView=require('../src/renderer/src/views/MainView.vue').default;
+ const getItem=localStorage.getItem;
+ const reads=[];
+ localStorage.getItem=key=>{ reads.push(key); return key==='selectedService'?'music.yandex.ru':getItem(key); };
+ try {
+  await renderToString(createSSRApp(MainView).use(createPinia()).use(i18n));
+  assert.ok(!reads.includes('selectedService'));
+ } finally { localStorage.getItem=getItem; }
 });
 test('relay keeps receiver volume controls visible and respects unsupported outputs',async()=>{
  const DeviceControls=require('../src/renderer/src/components/DeviceControls.vue').default;

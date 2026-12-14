@@ -8,6 +8,7 @@ import { ArtworkConfirmation, artworkBytes, inspectArtwork } from './image';
 import type { NowPlayingReporter } from './now-playing';
 import { playbackPath, windowsMetadata, type AnnouncedPlayback, type Artwork, type ClientInfo, type PlaybackMetadata } from './playback';
 
+import { serviceSite } from '../../shared/streaming-services';
 import { scrobblerServer } from '../../shared/types';
 type Credentials = { username: string; password: string };
 type DeliveryError = ScrobblerState['error'];
@@ -46,6 +47,13 @@ export function endpoint(input: string) {
 }
 
 export class ScrobblerService {
+  private selectedService = '';
+
+  setSelectedService(site: unknown) {
+    this.selectedService = serviceSite(site);
+    return this.selectedService;
+  }
+
   private saved: Saved = { url: scrobblerServer, enabled: false, queue: [], lastSent: null, rejected: 0 };
   private token = '';
   private error: DeliveryError = '';
@@ -200,7 +208,7 @@ export class ScrobblerService {
     }
     const previous = result.newPlayback || expired ? undefined : this.current;
     const metadata = windowsMetadata(track, previous?.metadata.startedAt ?? new Date(snapshot.updatedAt).toISOString(),
-      this.client, previous?.metadata);
+      this.client, previous?.metadata, this.selectedService);
     if (!metadata) {
       this.current = undefined;
       this.nowPlaying?.observe();

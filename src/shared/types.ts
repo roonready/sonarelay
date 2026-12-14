@@ -21,6 +21,7 @@ export interface BridgeApi {
   installUpdate(): Promise<void>;
   onUpdateState(callback: (state: AppUpdateState) => void): () => void;
   getSystemLanguage(): Promise<string>;
+  setSelectedService(site: string, openWebsite: boolean): Promise<void>;
   scrobblerState(): Promise<ScrobblerState>;
   saveScrobbler(settings: ScrobblerSettings): Promise<ScrobblerState>;
   onScrobblerState(callback: (state: ScrobblerState) => void): () => void;

@@ -82,7 +82,9 @@ test('qualifies playback and retries the same persisted event after restart', as
   await client.configure({ url: lanOrigin, enabled: true,
     credentials: { username: ' listener ', password: ' test password ' } });
   assert.ok(!(await readFile(file, 'utf8')).includes('test password'));
+  client.setSelectedService('music.yandex.ru');
   play(client, 0);
+  client.setSelectedService('open.spotify.com');
   await eventually(() => client.snapshot().error === 'retry');
   assert.equal(client.snapshot().pending, 1);
   assert.equal(client.snapshot().token, undefined);
@@ -95,6 +97,7 @@ test('qualifies playback and retries the same persisted event after restart', as
   assert.deepEqual(events[0].music, {
     startedAt: new Date(epoch).toISOString(),
     observations: [{ method: 'windows-gsmtc', data: {
+      selectedService: 'music.yandex.ru',
       title: 'Song', artist: 'A feat. B', album: 'Album', trackNumber: 1, albumTrackCount: 12, duration: 39.5,
       rate: 1, position: 0, playing: true,
     } }],
@@ -362,6 +365,7 @@ test('now-playing prepares release metadata and uploads artwork before a track q
   }, reporter, clientInfo);
   t.after(async () => { await service.dispose(); await rm(dir, { recursive: true, force: true }); });
   await service.configure({ url: origin, enabled: true, token });
+  service.setSelectedService('music.youtube.com');
   const gsmtc = {
     SourceAppUserModelId: 'browser.exe',
     MediaProperties: { Title: 'North', Artist: 'Artist', AlbumTitle: '', AlbumArtist: 'Echo', TrackNumber: 2, AlbumTrackCount: 8,
@@ -379,7 +383,7 @@ test('now-playing prepares release metadata and uploads artwork before a track q
   const initial = JSON.parse(calls[0].body).music;
   assert.equal(initial.artwork, undefined);
   assert.deepEqual(initial.client, clientInfo);
-  assert.deepEqual(initial.observations[0].data.gsmtc, gsmtc);
+  assert.deepEqual(initial.observations[0].data, { gsmtc, selectedService: 'music.youtube.com' });
   const enrichedGsmtc = { ...gsmtc, MediaProperties: { ...gsmtc.MediaProperties, AlbumTitle: 'Album' } };
   const enriched = { ...playback, album: 'Album', gsmtc: enrichedGsmtc };
   enriched.trackId = JSON.stringify([enriched.sourceId, enriched.artist, enriched.title, enriched.album]);
@@ -390,6 +394,7 @@ test('now-playing prepares release metadata and uploads artwork before a track q
   await eventually(() => calls.length === 4);
   const observation = JSON.parse(calls[2].body).music;
   assert.equal(calls[2].url, calls[0].url);
+  assert.equal(observation.observations[0].data.selectedService, 'music.youtube.com');
   assert.equal(observation.startedAt, initial.startedAt);
   assert.deepEqual(observation.artwork, { pHash: '0000000000000000', pHashVersion: 1, width: 24, height: 17 });
   assert.equal(observation.artworkSha256, createHash('sha256').update(bytes).digest('hex'));
@@ -415,7 +420,7 @@ test('now-playing prepares release metadata and uploads artwork before a track q
   assert.equal(calls[0].url, origin + playbackPath(scrobbles[0].playbackId));
   assert.equal(scrobbles[0].music.startedAt, initial.startedAt);
   assert.deepEqual(scrobbles[0].music.client, clientInfo);
-  assert.deepEqual(scrobbles[0].music.observations[0].data.gsmtc, enrichedGsmtc);
+  assert.deepEqual(scrobbles[0].music.observations[0].data, { gsmtc: enrichedGsmtc, selectedService: 'music.youtube.com' });
   assert.equal(calls.filter(call => call.url === calls[0].url).length, 3);
 });
 
