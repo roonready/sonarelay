@@ -69,7 +69,8 @@ test('qualifies playback and retries the same persisted event after restart', as
     assert.equal(request.redirect, 'error');
     const saved = JSON.parse(await readFile(file, 'utf8'));
     const event = creditRequest(url, request, lanOrigin);
-    assert.deepEqual(saved.queue[0], event);
+    if (events.length === 0) assert.deepEqual(saved.queue[0], event);
+    assert.ok(!request.body.includes('selectedService'));
     events.push(event);
     if (events.length === 1) return new Response(null, { status: 503 });
     if (events.length === 2) return accepted(200);
@@ -82,14 +83,15 @@ test('qualifies playback and retries the same persisted event after restart', as
   await client.configure({ url: lanOrigin, enabled: true,
     credentials: { username: ' listener ', password: ' test password ' } });
   assert.ok(!(await readFile(file, 'utf8')).includes('test password'));
-  client.setSelectedService('music.yandex.ru');
   play(client, 0);
-  client.setSelectedService('open.spotify.com');
   await eventually(() => client.snapshot().error === 'retry');
   assert.equal(client.snapshot().pending, 1);
   assert.equal(client.snapshot().token, undefined);
   assert.ok(!(await readFile(file, 'utf8')).includes(token));
   await client.dispose();
+  const legacy = JSON.parse(await readFile(file, 'utf8'));
+  legacy.queue[0].music.observations[0].data.selectedService = 'music.yandex.ru';
+  await writeFile(file, JSON.stringify(legacy));
   client = new ScrobblerService(file, crypto, () => {}, send);
   await client.ready;
   await eventually(() => client.snapshot().pending === 0);
@@ -97,7 +99,6 @@ test('qualifies playback and retries the same persisted event after restart', as
   assert.deepEqual(events[0].music, {
     startedAt: new Date(epoch).toISOString(),
     observations: [{ method: 'windows-gsmtc', data: {
-      selectedService: 'music.yandex.ru',
       title: 'Song', artist: 'A feat. B', album: 'Album', trackNumber: 1, albumTrackCount: 12, duration: 39.5,
       rate: 1, position: 0, playing: true,
     } }],
@@ -365,7 +366,6 @@ test('now-playing prepares release metadata and uploads artwork before a track q
   }, reporter, clientInfo);
   t.after(async () => { await service.dispose(); await rm(dir, { recursive: true, force: true }); });
   await service.configure({ url: origin, enabled: true, token });
-  service.setSelectedService('music.youtube.com');
   const gsmtc = {
     SourceAppUserModelId: 'browser.exe',
     MediaProperties: { Title: 'North', Artist: 'Artist', AlbumTitle: '', AlbumArtist: 'Echo', TrackNumber: 2, AlbumTrackCount: 8,
@@ -383,7 +383,7 @@ test('now-playing prepares release metadata and uploads artwork before a track q
   const initial = JSON.parse(calls[0].body).music;
   assert.equal(initial.artwork, undefined);
   assert.deepEqual(initial.client, clientInfo);
-  assert.deepEqual(initial.observations[0].data, { gsmtc, selectedService: 'music.youtube.com' });
+  assert.deepEqual(initial.observations[0].data, { gsmtc });
   const enrichedGsmtc = { ...gsmtc, MediaProperties: { ...gsmtc.MediaProperties, AlbumTitle: 'Album' } };
   const enriched = { ...playback, album: 'Album', gsmtc: enrichedGsmtc };
   enriched.trackId = JSON.stringify([enriched.sourceId, enriched.artist, enriched.title, enriched.album]);
@@ -394,7 +394,7 @@ test('now-playing prepares release metadata and uploads artwork before a track q
   await eventually(() => calls.length === 4);
   const observation = JSON.parse(calls[2].body).music;
   assert.equal(calls[2].url, calls[0].url);
-  assert.equal(observation.observations[0].data.selectedService, 'music.youtube.com');
+  assert.equal(observation.observations[0].data.selectedService, undefined);
   assert.equal(observation.startedAt, initial.startedAt);
   assert.deepEqual(observation.artwork, { pHash: '0000000000000000', pHashVersion: 1, width: 24, height: 17 });
   assert.equal(observation.artworkSha256, createHash('sha256').update(bytes).digest('hex'));
@@ -420,8 +420,24 @@ test('now-playing prepares release metadata and uploads artwork before a track q
   assert.equal(calls[0].url, origin + playbackPath(scrobbles[0].playbackId));
   assert.equal(scrobbles[0].music.startedAt, initial.startedAt);
   assert.deepEqual(scrobbles[0].music.client, clientInfo);
-  assert.deepEqual(scrobbles[0].music.observations[0].data, { gsmtc: enrichedGsmtc, selectedService: 'music.youtube.com' });
+  assert.deepEqual(scrobbles[0].music.observations[0].data, { gsmtc: enrichedGsmtc });
   assert.equal(calls.filter(call => call.url === calls[0].url).length, 3);
+});
+
+test('accepts a confirmed Roon cover again after a brief Chrome session', () => {
+  const { ArtworkConfirmation } = require('../src/main/scrobbler/image.ts');
+  const covers = new ArtworkConfirmation();
+  const roon = { ...playingTrack('First', 0), sourceId: 'Roon', album: 'Work & Jazz Piano', playing: true };
+  const next = { ...roon, title: 'Second' };
+  assert.equal(covers.observe(roon, 'jpeg'), null);
+  assert.equal(covers.observe(roon, 'jpeg'), 'jpeg');
+  assert.equal(covers.observe({ ...roon, sourceId: 'Chrome' }, 'png'), null);
+  assert.equal(covers.observe(next, 'png'), null);
+  assert.equal(covers.observe(next, 'jpeg'), null);
+  assert.equal(covers.observe(next, 'jpeg'), 'jpeg');
+  const other = { ...next, album: 'Other' };
+  assert.equal(covers.observe(other, 'jpeg'), null);
+  assert.equal(covers.observe(other, 'jpeg'), null);
 });
 
 test('does not submit the previous album cover even if GSMTC keeps repeating it', async t => {

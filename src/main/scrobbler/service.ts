@@ -8,7 +8,6 @@ import { ArtworkConfirmation, artworkBytes, inspectArtwork } from './image';
 import type { NowPlayingReporter } from './now-playing';
 import { playbackPath, windowsMetadata, type AnnouncedPlayback, type Artwork, type ClientInfo, type PlaybackMetadata } from './playback';
 
-import { serviceSite } from '../../shared/streaming-services';
 import { scrobblerServer } from '../../shared/types';
 type Credentials = { username: string; password: string };
 type DeliveryError = ScrobblerState['error'];
@@ -47,13 +46,6 @@ export function endpoint(input: string) {
 }
 
 export class ScrobblerService {
-  private selectedService = '';
-
-  setSelectedService(site: unknown) {
-    this.selectedService = serviceSite(site);
-    return this.selectedService;
-  }
-
   private saved: Saved = { url: scrobblerServer, enabled: false, queue: [], lastSent: null, rejected: 0 };
   private token = '';
   private error: DeliveryError = '';
@@ -92,7 +84,8 @@ export class ScrobblerService {
   private async load() {
     try {
       try {
-        const saved = JSON.parse(await readFile(this.file, 'utf8')) as Saved;
+        const saved = JSON.parse(await readFile(this.file, 'utf8'),
+          (key, value) => key === 'selectedService' ? undefined : value) as Saved;
         if (!Array.isArray(saved.queue) || endpoint(saved.url) !== saved.url) throw new Error();
         // Older profiles may contain Thumbnail, which the current API rejects.
         for (const event of saved.queue as Array<QueuedEvent & { Thumbnail?: string }>) delete event.Thumbnail;
@@ -208,7 +201,7 @@ export class ScrobblerService {
     }
     const previous = result.newPlayback || expired ? undefined : this.current;
     const metadata = windowsMetadata(track, previous?.metadata.startedAt ?? new Date(snapshot.updatedAt).toISOString(),
-      this.client, previous?.metadata, this.selectedService);
+      this.client, previous?.metadata);
     if (!metadata) {
       this.current = undefined;
       this.nowPlaying?.observe();

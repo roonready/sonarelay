@@ -31,8 +31,6 @@
   "scrobbler.delivery.endpoint": "Проверьте адрес API и сохраните настройки.",
   "scrobbler.delivery.artwork": "Прослушивание сохранено. Обложку не удалось передать.",
   "scrobbler.delivery.retry": "Сервис недоступен. Отправка повторится.",
-  "monitor.service": "Сайт стримингового сервиса",
-  "monitor.noService": "Стриминговый сервис не выбран",
   "monitor.nowPlaying": "Сейчас играет",
   "monitor.duration": "Длительность · {duration}",
   "monitor.playbackType": "PlaybackType · {type}",

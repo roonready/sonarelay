@@ -67,6 +67,7 @@ export function artworkBytes(value: string | null) {
 export class ArtworkConfirmation {
   private albumKey?: string
   private lastImage: string | null = null
+  private lastConfirmedKey?: string
   private lastConfirmed: string | null = null
   private previousImages: (string | null)[] = []
   private candidate: string | null = null
@@ -81,7 +82,9 @@ export class ArtworkConfirmation {
     const key = JSON.stringify([track.sourceId, album || null, ...(album ? [] : [track.artist, track.title])])
     if (key !== this.albumKey) {
       this.albumKey = key
-      this.previousImages = [this.lastImage, this.lastConfirmed]
+      // A transient session can interrupt an album without confirming a new cover.
+      this.previousImages = [this.lastImage, this.lastConfirmed].filter(previous =>
+        key !== this.lastConfirmedKey || previous !== this.lastConfirmed)
       this.confirmed = this.candidate = this.lastImage = null
     }
     // GSMTC emits deterministic data URLs, so equality compares the original image bytes.
@@ -90,7 +93,10 @@ export class ArtworkConfirmation {
       this.candidate = null
       return null
     }
-    if (image === this.candidate) this.lastConfirmed = this.confirmed = image
+    if (image === this.candidate) {
+      this.lastConfirmedKey = key
+      this.lastConfirmed = this.confirmed = image
+    }
     this.candidate = image
     return image === this.confirmed ? image : null
   }

@@ -2,6 +2,11 @@
 
 Versions follow Semantic Versioning. Stable releases use `x.y.z`; beta releases use `x.y.z-beta.N`.
 
+## [1.4.0-beta.21] - 2026-12-17
+
+- Restore cover reporting when returning to the same album after a brief switch between playback sources.
+- Remove the streaming service selector and omit selectedService from new and queued playback reports.
+
 ## [1.4.0-beta.20] - 2026-12-14
 
 - Choose a streaming service for the current session and open its website in your browser.

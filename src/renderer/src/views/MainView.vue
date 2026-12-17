@@ -5,17 +5,12 @@ const { t } = useI18n();
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue';
 import type { MusicMetadataSnapshot } from '../../../shared/types';
 import { ipc } from '../services/ipc';
-import { streamingServices } from '../../../shared/streaming-services';
 import { useDevices } from '../stores/devices';
 import DeviceList from '../components/DeviceList.vue';
 import DeviceControls from '../components/DeviceControls.vue';
 import AppSettings from '../components/AppSettings.vue';
 import AppUpdates from '../components/AppUpdates.vue';
 const store = useDevices();
-const selectedService = shallowRef('');
-function syncService(openWebsite = false) {
-  void ipc.setSelectedService(selectedService.value, openWebsite).catch(error => { store.state.error = String(error); });
-}
 const media = shallowRef<MusicMetadataSnapshot>();
 const trackDuration = computed(() => {
   const duration = media.value?.playback?.duration;
@@ -31,8 +26,6 @@ let cleanup: (() => void) | undefined;
 let disposed = false;
 onMounted(async () => {
   stopMetadata = ipc.onMetadata(snapshot => { media.value = snapshot; });
-  localStorage.removeItem('selectedService');
-  syncService();
   void ipc.getMetadata().then(snapshot => {
     if (!disposed && (!media.value || snapshot.updatedAt >= media.value.updatedAt)) media.value = snapshot;
   }).catch(() => {});
@@ -44,10 +37,6 @@ onUnmounted(() => { disposed = true; stopMetadata?.(); cleanup?.(); });
 <template>
   <aside class="panel">
     <header><img src="/favicon.svg" width="40" height="40" alt="" aria-hidden="true"><span class="brand">{{ t('app.brand') }}</span><p>{{ t('app.protocols') }}</p></header>
-    <select v-model="selectedService" class="service" :aria-label="t('monitor.service')" @change="syncService(true)">
-      <option value="">{{ t('monitor.noService') }}</option>
-      <option v-for="site in streamingServices" :key="site" :value="site">{{ site }}</option>
-    </select>
     <section class="current-media" :aria-label="t('monitor.nowPlaying')">
       <img v-if="media?.artwork" :src="media.artwork" alt="" width="54" height="54">
       <div>

@@ -80,9 +80,7 @@ test('real interface renders both languages, preserves protocol names and expose
   assert.ok(completed.includes(locale==='en'?'This computer (Windows)':'Этот компьютер (Windows)'));
   store.state.scanning=true;
   assert.ok((await renderList()).includes('id="audio-output"'));
-  assert.match(html, /<\/header>\s*<select class="service"/);
-  assert.ok(html.includes(locale==='en'?'No streaming service selected':'Стриминговый сервис не выбран'));
-  assert.ok(html.includes('value="music.yandex.ru"'));
+  assert.doesNotMatch(html, /<select class="service"|value="music\.yandex\.ru"/);
   assert.ok(html.includes('id="language"'));assert.ok(html.includes('value="en"'));assert.ok(html.includes('value="ru"'));
   for(const name of ['SonaRelay','DLNA','BluOS','Google Cast','AirPlay 2','Squeezelite'])assert.ok(html.includes(name),name);
   assert.ok(!html.includes('devices.local'));assert.ok(!html.includes('playback.onLocal'));

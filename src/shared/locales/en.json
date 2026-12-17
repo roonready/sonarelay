@@ -31,8 +31,6 @@
   "scrobbler.delivery.endpoint": "Check the API address and save the settings.",
   "scrobbler.delivery.artwork": "Listen saved. The artwork could not be sent.",
   "scrobbler.delivery.retry": "Service unavailable. Delivery will retry.",
-  "monitor.service": "Streaming service website",
-  "monitor.noService": "No streaming service selected",
   "monitor.nowPlaying": "Now playing",
   "monitor.duration": "Duration · {duration}",
   "monitor.playbackType": "PlaybackType · {type}",
