@@ -9,7 +9,6 @@ import type { NowPlayingReporter } from './now-playing';
 import { playbackPath, windowsMetadata, type AnnouncedPlayback, type Artwork, type ClientInfo, type PlaybackMetadata } from './playback';
 
 import { scrobblerServer } from '../../shared/types';
-type Credentials = { username: string; password: string };
 type DeliveryError = ScrobblerState['error'];
 type Credit = { playbackId: string; music: PlaybackMetadata };
 type QueuedEvent = { eventId: string } | { playbackId: string; metadata: Record<string, unknown> } | Credit;
@@ -72,9 +71,46 @@ export class ScrobblerService {
     this.ready = this.load();
   }
 
+  private username?: string;
+  private accountStatus?: ScrobblerState['accountStatus'];
+  private accountRequest = 0;
+
+  async refreshAccount() {
+    const { token, revision } = this;
+    if (!token || this.stopped) return;
+    const request = ++this.accountRequest;
+    this.accountStatus = 'loading';
+    this.notify();
+    try {
+      const response = await this.send(this.saved.url + '/api/device/session', {
+        method: 'GET', headers: { Authorization: 'Bearer ' + token },
+        redirect: 'error', signal: AbortSignal.timeout(5000),
+      });
+      const account = response.ok ? await response.json() : undefined;
+      if (!response.ok) await response.body?.cancel();
+      if (this.stopped || this.revision !== revision || request !== this.accountRequest) return;
+      this.accountStatus = undefined;
+      if (response.status === 401 || response.status === 403) {
+        this.username = undefined;
+        this.error = 'auth';
+      } else if (typeof account?.username === 'string' && account.username.trim() && account.username.length <= 64) {
+        this.username = account.username;
+        if (this.error === 'auth') this.error = '';
+      } else {
+        this.accountStatus = response.status === 404 || response.status === 405 ? 'unsupported' : 'unavailable';
+      }
+    } catch {
+      if (this.stopped || this.revision !== revision || request !== this.accountRequest) return;
+      this.accountStatus = 'unavailable';
+    }
+    this.notify();
+  }
+
   snapshot(): ScrobblerState {
     return {
       url: this.saved.url, enabled: this.saved.enabled, hasToken: Boolean(this.token),
+      accountStatus: this.accountStatus,
+      username: this.saved.blocked === 'auth' ? undefined : this.username,
       pending: this.saved.queue.length + this.staged.length + this.pendingUploads().length,
       lastSent: this.saved.lastSent, rejected: this.saved.rejected,
       error: this.error || this.saved.blocked || (this.pendingUploads().some(([, cover]) => cover.delay) ? 'retry' : ''),
@@ -120,38 +156,13 @@ export class ScrobblerService {
 
   private notify() { this.publish(this.snapshot()); }
 
-  private async signIn(url: string, credentials: Credentials) {
-    if (!credentials || typeof credentials.username !== 'string' || !credentials.username.trim() ||
-        credentials.username.length > 64 || typeof credentials.password !== 'string' ||
-        !credentials.password || credentials.password.length > 256) {
-      throw new Error('scrobbler.credentialsRequired');
-    }
-    let response: Response;
-    try {
-      response = await this.send(url + '/api/device/session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: credentials.username.trim(), password: credentials.password }),
-        redirect: 'error',
-        signal: AbortSignal.timeout(10000),
-      });
-    } catch { throw new Error('scrobbler.signInError'); }
-    if (response.status === 401) throw new Error('scrobbler.credentialsRejected');
-    if (response.status !== 201) throw new Error('scrobbler.signInError');
-    const issued = await response.json().catch(() => null);
-    if (typeof issued?.token !== 'string' || !/^[\w-]{43}$/.test(issued.token)) {
-      throw new Error('scrobbler.signInError');
-    }
-    return issued.token as string;
-  }
-
-  async configure(input: Pick<ScrobblerSettings, 'enabled' | 'transferQueue'> & { url: string; token?: string; credentials?: Credentials }) {
+  async configure(input: Pick<ScrobblerSettings, 'enabled' | 'transferQueue'> & { url: string; token?: string }) {
     await this.ready;
     return this.run(async () => {
       if (!this.loaded || this.stopped) throw new Error('Settings unavailable');
       const url = endpoint(input.url);
       const differentOrigin = url !== this.saved.url;
-      if (input.enabled && input.credentials === undefined && !input.token && (!this.token || differentOrigin)) {
+      if (input.enabled && !input.token && (!this.token || differentOrigin)) {
         throw new Error('scrobbler.credentialsRequired');
       }
       const previousUploads = differentOrigin ? this.pendingUploads() : [];
@@ -159,7 +170,7 @@ export class ScrobblerService {
           (this.saved.queue.length || this.staged.length || previousUploads.length)) {
         throw new Error('scrobbler.pendingOrigin');
       }
-      const token = input.credentials === undefined ? input.token?.trim() : await this.signIn(url, input.credentials);
+      const token = input.token?.trim();
       if (input.token !== undefined && !/^[\w-]{43}$/.test(token ?? '')) throw new Error('scrobbler.invalidToken');
       const encryptedToken = token ? await this.crypto.encrypt(token)
         : differentOrigin ? undefined : this.saved.encryptedToken;
@@ -173,6 +184,8 @@ export class ScrobblerService {
         this.current = undefined;
       }
       for (const [eventId] of previousUploads) this.covers.delete(eventId);
+      this.accountStatus = undefined;
+      if (differentOrigin || token) this.username = undefined;
       this.token = token || (encryptedToken ? this.token : '');
       this.configureNowPlaying();
       this.retry = 0;

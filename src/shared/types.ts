@@ -70,7 +70,6 @@ export const scrobblerDevelopmentServer = 'http://localhost:5173';
 
 export interface ScrobblerSettings {
   developerMode: boolean;
-  credentials?: { username: string; password: string };
   enabled: boolean;
   browserSignIn?: boolean;
   transferQueue?: boolean;
@@ -79,6 +78,8 @@ export interface ScrobblerState {
   url: string;
   enabled: boolean;
   hasToken: boolean;
+  accountStatus?: 'loading' | 'unsupported' | 'unavailable';
+  username?: string;
   pending: number;
   rejected: number;
   lastSent: number | null;

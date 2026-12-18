@@ -1,10 +1,11 @@
+import { scrobblerDevelopmentServer } from '../../shared/types';
 import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export async function signInWithWebsite(origin: string, open: (url: string) => Promise<void>,
   showCode: (code: string) => void, cancel: AbortSignal, send = fetch) {
   const website = new URL(origin);
-  if (website.protocol !== 'https:') throw new Error('scrobbler.browserRequiresHttps');
+  if (website.protocol !== 'https:' && origin !== scrobblerDevelopmentServer) throw new Error('scrobbler.browserRequiresHttps');
   const verifier = randomBytes(32).toString('base64url');
   const challenge = createHash('sha256').update(verifier).digest('hex');
   const approval = new URL('/api/device/browser/authorize', website);

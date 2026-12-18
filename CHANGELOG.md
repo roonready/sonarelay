@@ -2,6 +2,11 @@
 
 Versions follow Semantic Versioning. Stable releases use `x.y.z`; beta releases use `x.y.z-beta.N`.
 
+## [1.4.0-beta.22] - 2026-12-18
+
+- Show the connected Music Scrobbler account and let users retry account lookup.
+- Use browser sign-in for local and hosted servers and remove password entry from Scrobbler settings.
+
 ## [1.4.0-beta.21] - 2026-12-17
 
 - Restore cover reporting when returning to the same album after a brief switch between playback sources.

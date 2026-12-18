@@ -18,6 +18,12 @@ export function registerScrobbler(ui: WebContents) {
   }, state => { if (!ui.isDestroyed()) ui.send('scrobbler:state', state); }, fetch, new NowPlayingReporter(),
   { name: 'SonaRelay', version: app.getVersion() });
 
+  async function configure(input: Parameters<ScrobblerService['configure']>[0]) {
+    await service.configure(input);
+    void service.refreshAccount();
+    return service.snapshot();
+  }
+
   let pendingSignIn: AbortController | undefined;
   ipcMain.handle('scrobbler:cancel-sign-in', event => {
     if (event.sender !== ui) throw new Error('Forbidden');
@@ -27,6 +33,7 @@ export function registerScrobbler(ui: WebContents) {
   ipcMain.handle('scrobbler:get', async event => {
     if (event.sender !== ui) throw new Error('Forbidden');
     await service.ready;
+    void service.refreshAccount();
     return service.snapshot();
   });
   ipcMain.handle('scrobbler:save', async (event, input: ScrobblerSettings) => {
@@ -36,14 +43,11 @@ export function registerScrobbler(ui: WebContents) {
         (input.browserSignIn !== undefined && typeof input.browserSignIn !== 'boolean')) {
       throw new Error('Invalid settings');
     }
-    const { developerMode, enabled, browserSignIn, transferQueue, credentials } = input;
+    const { developerMode, enabled, browserSignIn, transferQueue } = input;
     const url = developerMode ? scrobblerDevelopmentServer : scrobblerServer;
-    if (credentials !== undefined && (!developerMode || browserSignIn || !credentials ||
-      typeof credentials.username !== 'string' || typeof credentials.password !== 'string')) {
-      throw new Error('Invalid settings');
-    }
+    if ('credentials' in input) throw new Error('Invalid settings');
     if (pendingSignIn) throw new Error('scrobbler.signInError');
-    if (!browserSignIn) return service.configure({ url, enabled, transferQueue, credentials });
+    if (!browserSignIn) return configure({ url, enabled, transferQueue });
 
     await service.ready;
     if (pendingSignIn) throw new Error('scrobbler.signInError');
@@ -56,7 +60,7 @@ export function registerScrobbler(ui: WebContents) {
       const token = await signInWithWebsite(origin, address => shell.openExternal(address),
         code => { if (!ui.isDestroyed()) ui.send('scrobbler:sign-in-code', code); }, controller.signal);
       if (controller.signal.aborted || ui.isDestroyed()) throw new Error('scrobbler.signInCancelled');
-      return await service.configure({ url: origin, enabled, transferQueue, token });
+      return await configure({ url: origin, enabled, transferQueue, token });
     } finally { pendingSignIn = undefined; }
   });
 

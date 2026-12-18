@@ -57,14 +57,6 @@ test('qualifies playback and retries the same persisted event after restart', as
   t.after(async () => { await client?.dispose(); await rm(dir, { recursive: true, force: true }); });
   const events = [];
   const send = async (url, request) => {
-    if (url === lanOrigin + '/api/device/session') {
-      assert.equal(request.method, 'POST');
-      assert.equal(request.redirect, 'error');
-      const { username, password } = JSON.parse(request.body);
-      assert.equal(username, 'listener');
-      if (password !== ' test password ') return new Response(null, { status: 401 });
-      return Response.json({ username, token }, { status: 201 });
-    }
     assert.equal(request.headers.Authorization, 'Bearer ' + token);
     assert.equal(request.redirect, 'error');
     const saved = JSON.parse(await readFile(file, 'utf8'));
@@ -77,12 +69,9 @@ test('qualifies playback and retries the same persisted event after restart', as
     return accepted();
   };
   client = new ScrobblerService(file, crypto, () => {}, send);
-  await assert.rejects(client.configure({ url: lanOrigin, enabled: true,
-    credentials: { username: 'listener', password: 'incorrect' } }), /credentialsRejected/);
+  await assert.rejects(client.configure({ url: lanOrigin, enabled: true }), /credentialsRequired/);
   assert.equal(client.snapshot().hasToken, false);
-  await client.configure({ url: lanOrigin, enabled: true,
-    credentials: { username: ' listener ', password: ' test password ' } });
-  assert.ok(!(await readFile(file, 'utf8')).includes('test password'));
+  await client.configure({ url: lanOrigin, enabled: true, token });
   play(client, 0);
   await eventually(() => client.snapshot().error === 'retry');
   assert.equal(client.snapshot().pending, 1);
@@ -498,16 +487,17 @@ test('does not submit the previous album cover even if GSMTC keeps repeating it'
   assert.deepEqual(uploads[3], transient);
 });
 
-test('opens the website and trades a private verifier for a device token', async () => {
+for (const site of ['https://music.scrobbler.ru', 'http://localhost:5173']) test(site + ' browser sign-in', async () => {
   let opened;
   let code;
-  const issued = await signInWithWebsite('https://music.scrobbler.ru',
+  const issued = await signInWithWebsite(site,
     async address => { opened = new URL(address); }, value => { code = value; }, new AbortController().signal,
     async (url, request) => {
-      assert.equal(url.href, 'https://music.scrobbler.ru/api/device/browser/exchange');
+      assert.equal(url.href, site + '/api/device/browser/exchange');
       const { verifier } = JSON.parse(request.body);
       assert.match(verifier, /^[\w-]{43}$/);
       const challenge = createHash('sha256').update(verifier).digest('hex');
+      assert.equal(opened.origin, site);
       assert.equal(opened.pathname, '/api/device/browser/authorize');
       assert.equal(opened.searchParams.get('challenge'), challenge);
       assert.equal(code, challenge.slice(0, 8).toUpperCase());
@@ -515,4 +505,41 @@ test('opens the website and trades a private verifier for a device token', async
       return Response.json({ token }, { status: 201 });
     });
   assert.equal(issued, token);
+});
+
+test('browser sign-in blocks other HTTP origins', async () => {
+  for (const site of ['http://localhost:3000', 'http://localhost.example:5173', 'http://192.168.1.3:5173']) {
+    await assert.rejects(signInWithWebsite(site, assert.fail, assert.fail, new AbortController().signal), /browserRequiresHttps/);
+  }
+});
+
+test('device account follows the token and survives restart through a fresh lookup', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'account-'));
+  const file = join(dir, 'queue.json');
+  let supported = false;
+  const create = () => new ScrobblerService(file, crypto, () => {}, async (url, request) => {
+    if (!supported) return new Response(null, { status: 404 });
+    assert.equal(url, origin + '/api/device/session');
+    assert.equal(request.method, 'GET');
+    return Response.json({ username: request.headers.Authorization === 'Bearer ' + token ? 'Alice' : 'Bob' });
+  });
+  let client = create();
+  t.after(async () => { await client.dispose(); await rm(dir, { recursive: true, force: true }); });
+  await client.configure({ url: origin, enabled: true, token });
+  await client.refreshAccount();
+  assert.equal(client.snapshot().accountStatus, 'unsupported');
+  assert.equal(client.snapshot().hasToken, true);
+  supported = true;
+  await client.refreshAccount();
+  assert.equal(client.snapshot().accountStatus, undefined);
+  assert.equal(client.snapshot().username, 'Alice');
+  await client.dispose();
+  client = create();
+  await client.ready;
+  await client.refreshAccount();
+  assert.equal(client.snapshot().username, 'Alice');
+  await client.configure({ url: origin, enabled: true, token: replacement });
+  assert.equal(client.snapshot().username, undefined);
+  await client.refreshAccount();
+  assert.equal(client.snapshot().username, 'Bob');
 });
